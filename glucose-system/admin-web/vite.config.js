@@ -9,11 +9,15 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (/\/node_modules\/(?:vue|@vue|vue-router|pinia)\//.test(id)) return 'vue-runtime'
+          if (/\/node_modules\/(?:element-plus|@element-plus|dayjs|lodash-es|@floating-ui|@popperjs|async-validator|normalize-wheel-es|memoize-one)\//.test(id)) {
+            return 'element-plus'
+          }
         }
       }
     }
   },
   server: {
+    host: process.env.VITE_HOST || '127.0.0.1',
     port: 5174,
     proxy: {
       '/api': {

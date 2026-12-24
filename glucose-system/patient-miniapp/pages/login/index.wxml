@@ -1,6 +1,6 @@
 <view class="login-page">
   <view class="login-hero">
-    <image class="login-logo" src="/assets/brand/glucose-drop.svg" mode="aspectFit" aria-hidden="true" />
+    <image class="login-logo" src="/assets/brand/glucose-drop.png" mode="aspectFit" aria-hidden="true" />
     <view class="brand-name">血糖记录</view>
     <view class="brand-description">记录血糖，了解变化</view>
   </view>

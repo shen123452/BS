@@ -4,11 +4,31 @@ const { rememberSession } = require('../../utils/session')
 const { isLocalDevelopment } = require('../../utils/request')
 
 const LOCAL_LOGIN_CODE = 'glucose-local-dev'
+const MOCK_CODE_KEY = 'mock_login_code'
 
 function wxLoginErrorMessage(error) {
   const detail = error && (error.errMsg || error.message)
   if (!detail) return '微信登录失败，请重试'
   return '微信登录失败：' + String(detail).replace(/\s+/g, ' ').slice(0, 160)
+}
+
+function readMockCode() {
+  try {
+    return typeof wx !== 'undefined' && typeof wx.getStorageSync === 'function'
+      ? (wx.getStorageSync(MOCK_CODE_KEY) || '')
+      : ''
+  } catch (e) {
+    return ''
+  }
+}
+
+function saveMockCode(code) {
+  if (!code || !isLocalDevelopment()) return
+  try {
+    if (typeof wx !== 'undefined' && typeof wx.setStorageSync === 'function') {
+      wx.setStorageSync(MOCK_CODE_KEY, code)
+    }
+  } catch (e) { /* ignore */ }
 }
 
 Page({
@@ -20,8 +40,13 @@ Page({
     return api.getProfile().then(profile => {
       this.setData({ hasSession: true })
       if (profile.privacyVersion === PRIVACY_VERSION) this.enterApp()
-    }).catch(e => this.setData({ errorMsg: e.message }))
-      .finally(() => this.setData({ checking: false }))
+    }).catch(e => {
+      if (e && e.statusCode === 401) {
+        this.setData({ hasSession: false, errorMsg: '' })
+      } else {
+        this.setData({ errorMsg: e.message })
+      }
+    }).finally(() => this.setData({ checking: false }))
   },
   onConsent(e) { this.setData({ consent: e.detail.value.includes('accept'), errorMsg: '' }) },
   viewPrivacy() { wx.navigateTo({ url: '/pages/privacy/index' }) },
@@ -34,11 +59,22 @@ Page({
       if (!data || !data.token || data.userId === undefined || data.userId === null) {
         throw new Error('登录服务返回无效结果，请重试')
       }
+      saveMockCode(code)
       wx.setStorageSync('accessToken', data.token)
       wx.setStorageSync('userId', data.userId)
       wx.setStorageSync('dataMode', data.dataMode)
       wx.setStorageSync('profileCompleted', data.profileCompleted ? '1' : '0')
       this.setData({ hasSession: true })
+      if (data.profileCompleted && typeof api.getProfile === 'function') {
+        return api.getProfile().then(profile => {
+          if (profile && profile.privacyVersion === PRIVACY_VERSION) {
+            this.setData({ loading: false })
+            this.enterApp()
+            return
+          }
+          return this.finishConsent()
+        }).catch(() => this.finishConsent())
+      }
       return this.finishConsent()
     }).catch(e => {
       this.setData({ loading: false, errorMsg: e && e.message ? e.message : '登录失败，请重试' })
@@ -46,8 +82,9 @@ Page({
   },
   handleWxLoginFailure(error) {
     if (isLocalDevelopment()) {
+      const fallbackCode = readMockCode() || LOCAL_LOGIN_CODE
       this.setData({ errorMsg: '开发工具未提供微信登录凭证，正在使用本地开发账号' })
-      return this.exchangeCode(LOCAL_LOGIN_CODE)
+      return this.exchangeCode(fallbackCode)
     }
     this.setData({ loading: false, errorMsg: wxLoginErrorMessage(error) })
   },
@@ -57,6 +94,11 @@ Page({
     this.setData({ loading: true, errorMsg: '' })
     // Complete consent for the existing account instead of exchanging a new mock code.
     if (wx.getStorageSync('accessToken')) return this.finishConsent()
+    // 本地 mock 模式下复用已持久化的 mock_login_code，避免 2 小时过期重登被后端哈希为新账号。
+    if (isLocalDevelopment()) {
+      const savedCode = readMockCode()
+      if (savedCode) return this.exchangeCode(savedCode)
+    }
     try {
       wx.login({
         success: loginRes => {

@@ -42,7 +42,7 @@ async function readyPage(route) {
   try {
     mini = process.env.MINIAPP_REVIEW_PROJECT
       ? await automator.launch({
-          cliPath: process.env.WECHAT_CLI || 'D:/develop-tools/微信web开发者工具/cli.bat',
+          cliPath: process.env.WECHAT_DEVTOOLS_CLI || process.env.WECHAT_CLI || 'D:/develop-tools/微信web开发者工具/cli.bat',
           projectPath: process.env.MINIAPP_REVIEW_PROJECT,
           port: Number(process.env.MINIAPP_AUTO_PORT || 9420),
           projectConfig: { appid: 'touristappid' }, timeout: 60000, trustProject: true

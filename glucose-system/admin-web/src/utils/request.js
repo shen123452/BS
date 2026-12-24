@@ -1,5 +1,6 @@
-// 统一请求封装:token、错误码转可理解反馈、401 跳登录(规范 §11.2)
+// 统一请求封装:token、错误码转可理解反馈、401 去重跳登录并保留来源页(规范 §11.2)
 const TOKEN_KEY = 'accessToken'
+let redirectingToLogin = false
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY) || ''
@@ -10,7 +11,27 @@ export function setToken(token) {
 }
 
 export function clearToken() {
-  for (const key of [TOKEN_KEY, 'userId', 'username', 'role']) localStorage.removeItem(key)
+  for (const key of [TOKEN_KEY, 'userId', 'username', 'role', 'realName']) localStorage.removeItem(key)
+}
+
+export function resetRedirectGuard() {
+  redirectingToLogin = false
+}
+
+export function redirectToLogin() {
+  clearToken()
+  const pathname = location.pathname || ''
+  if (pathname.startsWith('/login')) {
+    redirectingToLogin = false
+    return
+  }
+  if (redirectingToLogin) return
+  redirectingToLogin = true
+  const from = `${pathname}${location.search || ''}${location.hash || ''}`
+  const qs = from && from !== '/' && !from.startsWith('/login')
+    ? `expired=1&redirect=${encodeURIComponent(from)}`
+    : 'expired=1'
+  location.href = `/login?${qs}`
 }
 
 const ERROR_TEXT = {
@@ -42,15 +63,13 @@ export async function request(method, url, body, options = {}) {
       signal: options.signal
     })
   } catch (e) {
+    if (e?.name === 'AbortError') throw e
     throw new Error('网络异常,请检查连接')
   }
   let json = {}
   try { json = await res.json() } catch { /* 空响应 */ }
   if (res.status === 401 && authenticated) {
-    clearToken()
-    if (!location.pathname.startsWith('/login')) {
-      location.href = '/login'
-    }
+    redirectToLogin()
     const error = new Error(json.message || ERROR_TEXT[40101])
     error.code = json.code ?? 401
     throw error

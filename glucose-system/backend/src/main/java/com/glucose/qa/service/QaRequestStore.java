@@ -9,14 +9,16 @@ import com.glucose.security.LoginUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.scheduling.annotation.Scheduled;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Objects;
 
 /** Short transaction only; no HTTP/model calls inside the reservation. */
 @Service
 @RequiredArgsConstructor
 public class QaRequestStore {
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
     private final QaSessionMapper sessionMapper;
     private final QaMessageMapper messageMapper;
     private final com.glucose.patient.mapper.PatientProfileMapper profileMapper;
@@ -70,7 +72,7 @@ public class QaRequestStore {
             if (!"FAILED".equals(assistant.getStatus())) return new Reservation(session, assistant, false);
             messageMapper.update(null, Wrappers.<QaMessage>lambdaUpdate().eq(QaMessage::getId, assistant.getId())
                     .eq(QaMessage::getStatus, "FAILED").set(QaMessage::getStatus, "PROCESSING")
-                    .set(QaMessage::getFailureReason, null).set(QaMessage::getUpdatedAt, LocalDateTime.now()));
+                    .set(QaMessage::getFailureReason, null).set(QaMessage::getUpdatedAt, LocalDateTime.now(ZONE)));
             assistant.setStatus("PROCESSING");
             return new Reservation(session, assistant, true);
         }
@@ -82,12 +84,5 @@ public class QaRequestStore {
         assistant = new QaMessage(); assistant.setSessionId(session.getId()); assistant.setRequestId(req.requestId());
         assistant.setRole("assistant"); assistant.setContent(""); assistant.setStatus("PROCESSING"); messageMapper.insert(assistant);
         return new Reservation(session, assistant, true);
-    }
-
-    @Scheduled(fixedDelay = 60000)
-    public void recoverInterruptedRequests() {
-        messageMapper.update(null, Wrappers.<QaMessage>lambdaUpdate().eq(QaMessage::getRole, "assistant")
-                .eq(QaMessage::getStatus, "PROCESSING").lt(QaMessage::getUpdatedAt, LocalDateTime.now().minusMinutes(2))
-                .set(QaMessage::getStatus, "FAILED").set(QaMessage::getFailureReason, "INTERRUPTED"));
     }
 }

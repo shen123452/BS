@@ -58,21 +58,24 @@ public class WorkbenchDashboardService {
             patientCount = scopedPatientIds.size();
             if (scopedPatientIds.isEmpty()) return empty(now);
         } else {
-            patientCount = value(userMapper.selectCount(Wrappers.<SysUser>lambdaQuery()
-                    .eq(SysUser::getRole, Codes.ROLE_PATIENT)
-                    .eq(SysUser::getStatus, 1)));
+            // 管理员与医生统一口径: 仅统计 status=1 的活跃患者的近 7 天记录与待处理预警
+            scopedPatientIds = userMapper.selectList(Wrappers.<SysUser>lambdaQuery()
+                            .select(SysUser::getId)
+                            .eq(SysUser::getRole, Codes.ROLE_PATIENT)
+                            .eq(SysUser::getStatus, 1))
+                    .stream().map(SysUser::getId).filter(id -> id != null).distinct().toList();
+            patientCount = scopedPatientIds.size();
+            if (scopedPatientIds.isEmpty()) return empty(now);
         }
 
         var recordQuery = Wrappers.<GlucoseRecord>lambdaQuery()
+                .in(GlucoseRecord::getPatientId, scopedPatientIds)
                 .ge(GlucoseRecord::getMeasuredAt, now.minusDays(7))
                 .lt(GlucoseRecord::getMeasuredAt, now);
         var alertQuery = Wrappers.<AlertRecord>lambdaQuery()
+                .in(AlertRecord::getPatientId, scopedPatientIds)
                 .eq(AlertRecord::getHandleStatus, Codes.HANDLE_PENDING)
                 .ne(AlertRecord::getEventStatus, Codes.EVENT_INVALIDATED);
-        if (scopedPatientIds != null) {
-            recordQuery.in(GlucoseRecord::getPatientId, scopedPatientIds);
-            alertQuery.in(AlertRecord::getPatientId, scopedPatientIds);
-        }
 
         return new Overview(patientCount, value(recordMapper.selectCount(recordQuery)),
                 value(alertMapper.selectCount(alertQuery)), now);

@@ -1,26 +1,36 @@
-// 网络层:BASE_URL 是可公开的接口地址,不是密钥
-// 开发者工具同机调试用 127.0.0.1;真机预览改为电脑局域网 IP,如 http://192.168.x.x:8083
-const BASE_URL = 'http://127.0.0.1:8083'
+// 网络层：环境地址由 config/env.js 统一管理
+const { BASE_URL, getBaseUrl, isLocalDevelopment } = require('../config/env')
 let directingToLogin = false
 
-function isLocalDevelopment() {
+function isOnLoginPage() {
   try {
-    const host = BASE_URL.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase()
-    return host === '127.0.0.1' || host === 'localhost'
-  } catch (e) {
-    return false
-  }
+    if (typeof getCurrentPages === 'function') {
+      const pages = getCurrentPages()
+      const top = pages && pages.length ? pages[pages.length - 1] : null
+      return !!(top && top.route === 'pages/login/index')
+    }
+  } catch (e) { /* ignore */ }
+  return false
 }
 
 function handleUnauthorized() {
-  for (const key of ['accessToken', 'userId', 'dataMode', 'profileCompleted']) wx.removeStorageSync(key)
-  if (!directingToLogin) {
+  if (typeof wx !== 'undefined' && typeof wx.removeStorageSync === 'function') {
+    for (const key of ['accessToken', 'userId', 'dataMode', 'profileCompleted']) wx.removeStorageSync(key)
+  }
+  if (isOnLoginPage()) return
+  if (!directingToLogin && typeof wx !== 'undefined' && typeof wx.reLaunch === 'function') {
     directingToLogin = true
     wx.reLaunch({
       url: '/pages/login/index',
       complete: () => { directingToLogin = false }
     })
   }
+}
+
+function makeError(message, extras) {
+  const err = new Error(message || '请求失败,请稍后重试')
+  if (extras) Object.assign(err, extras)
+  return err
 }
 
 function createUtf8Decoder() {
@@ -121,7 +131,7 @@ function request(options) {
   return new Promise((resolve, reject) => {
     const token = wx.getStorageSync('accessToken')
     wx.request({
-      url: BASE_URL + url,
+      url: getBaseUrl() + url,
       method,
       data,
       timeout,
@@ -132,7 +142,7 @@ function request(options) {
       success(res) {
         if (res.statusCode === 401) {
           handleUnauthorized()
-          reject(new Error('登录已过期,请重新登录'))
+          reject(makeError('登录已过期,请重新登录', { statusCode: 401 }))
           return
         }
         const body = res.data
@@ -140,81 +150,174 @@ function request(options) {
           resolve(body.data)
           return
         }
-        reject(new Error((body && body.message) || '请求失败,请稍后重试'))
+        reject(makeError((body && body.message) || '请求失败,请稍后重试', {
+          statusCode: res.statusCode,
+          code: body && body.code
+        }))
       },
-      fail: () => reject(new Error('网络异常,请检查连接'))
+      fail: () => reject(makeError('网络异常,请检查连接', { networkError: true }))
     })
   })
 }
 
-// SSE 流式请求适配器(wx.request enableChunked + onChunkReceived)
-function requestStream(options) {
-  const { url, method = 'POST', data, timeout = 30000, onEvent } = options
+function requestText(options) {
+  const { url, method = 'GET', timeout = 10000 } = options
   return new Promise((resolve, reject) => {
     const token = wx.getStorageSync('accessToken')
-    const decoder = createUtf8Decoder()
-    let donePayload = null
-    let streamError = null
-    let receivedAnyChunk = false
-
-    const parser = createSseParser((eventName, payload) => {
-      if (eventName === 'done') donePayload = payload
-      if (eventName === 'error') streamError = new Error((payload && payload.message) || '回答生成失败,请重试')
-      if (onEvent) onEvent(eventName, payload)
-    })
-
-    const task = wx.request({
-      url: BASE_URL + url,
+    wx.request({
+      url: getBaseUrl() + url,
       method,
-      data,
       timeout,
-      enableChunked: true,
       responseType: 'text',
+      dataType: 'other',
       header: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
         ...(token ? { Authorization: 'Bearer ' + token } : {})
       },
       success(res) {
         if (res.statusCode === 401) {
           handleUnauthorized()
-          reject(new Error('登录已过期,请重新登录'))
+          reject(makeError('登录已过期,请重新登录', { statusCode: 401 }))
           return
         }
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          let body = res.data
-          if (typeof body === 'string') {
-            try { body = JSON.parse(body) } catch (e) { /* */ }
-          }
-          reject(new Error((body && body.message) || '请求失败,请稍后重试'))
+        if (res.statusCode >= 200 && res.statusCode < 300 && typeof res.data === 'string') {
+          resolve(res.data)
           return
         }
-        if (!receivedAnyChunk && typeof res.data === 'string' && res.data) {
-          parser.feed(res.data)
-        }
-        decoder.flush()
-        parser.flush()
-        if (streamError) {
-          reject(streamError)
-          return
-        }
-        if (donePayload !== null) {
-          resolve(donePayload)
-          return
-        }
-        reject(new Error('流式连接提前结束,请重试'))
+        reject(makeError('获取内容失败,请稍后重试', { statusCode: res.statusCode }))
       },
-      fail: () => reject(new Error('网络异常,请检查连接'))
+      fail: () => reject(makeError('网络异常,请检查连接', { networkError: true }))
+    })
+  })
+}
+
+// SSE 流式请求适配器(wx.request enableChunked + onChunkReceived)，返回带 abort() 的 Promise
+function requestStream(options) {
+  const { url, method = 'POST', data, timeout = 30000, onEvent } = options
+  let task = null
+  let aborted = false
+  let settled = false
+  let rejectPromise = null
+
+  const promise = new Promise((resolve, reject) => {
+    rejectPromise = reject
+    const finishResolve = val => {
+      if (settled) return
+      settled = true
+      resolve(val)
+    }
+    const finishReject = err => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+
+    const token = wx.getStorageSync('accessToken')
+    const decoder = createUtf8Decoder()
+    let donePayload = null
+    let streamError = null
+    let receivedAnyChunk = false
+    let receivedContent = false
+
+    const parser = createSseParser((eventName, payload) => {
+      if (aborted) return
+      if (eventName === 'delta' || eventName === 'replace') receivedContent = true
+      if (eventName === 'done') donePayload = payload
+      if (eventName === 'error') {
+        streamError = makeError((payload && payload.message) || '回答生成失败,请重试', {
+          code: payload && payload.code,
+          canFallback: false
+        })
+      }
+      if (onEvent) onEvent(eventName, payload)
     })
 
-    if (task && typeof task.onChunkReceived === 'function') {
-      task.onChunkReceived(res => {
-        receivedAnyChunk = true
-        const text = decoder.decode(res && res.data)
-        if (text) parser.feed(text)
+    try {
+      task = wx.request({
+        url: getBaseUrl() + url,
+        method,
+        data,
+        timeout,
+        enableChunked: true,
+        responseType: 'text',
+        header: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...(token ? { Authorization: 'Bearer ' + token } : {})
+        },
+        success(res) {
+          if (aborted) return
+          if (res.statusCode === 401) {
+            handleUnauthorized()
+            finishReject(makeError('登录已过期,请重新登录', { statusCode: 401, canFallback: false }))
+            return
+          }
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            let body = res.data
+            if (typeof body === 'string') {
+              try { body = JSON.parse(body) } catch (e) { /* */ }
+            }
+            const nonFallback = res.statusCode === 400 || res.statusCode === 403 || res.statusCode === 404 || res.statusCode === 429
+            finishReject(makeError((body && body.message) || '请求失败,请稍后重试', {
+              statusCode: res.statusCode,
+              code: body && body.code,
+              canFallback: !receivedContent && !nonFallback
+            }))
+            return
+          }
+          if (!receivedAnyChunk && typeof res.data === 'string' && res.data) {
+            parser.feed(res.data)
+          }
+          decoder.flush()
+          parser.flush()
+          if (streamError) {
+            finishReject(streamError)
+            return
+          }
+          if (donePayload !== null) {
+            finishResolve(donePayload)
+            return
+          }
+          finishReject(makeError('流式连接提前结束,请重试', {
+            canFallback: !receivedContent
+          }))
+        },
+        fail(err) {
+          if (aborted) return
+          const msg = err && err.errMsg ? String(err.errMsg) : ''
+          const unsupported = /chunk|not support/i.test(msg)
+          finishReject(makeError(unsupported ? '当前环境不支持流式传输' : '网络异常,请检查连接', {
+            networkError: !unsupported,
+            canFallback: !receivedContent
+          }))
+        }
       })
+
+      if (task && typeof task.onChunkReceived === 'function') {
+        task.onChunkReceived(res => {
+          if (aborted) return
+          receivedAnyChunk = true
+          const text = decoder.decode(res && res.data)
+          if (text) parser.feed(text)
+        })
+      }
+    } catch (e) {
+      finishReject(makeError(e && e.message ? e.message : '流式请求启动失败', {
+        canFallback: true
+      }))
     }
   })
+
+  promise.abort = () => {
+    if (aborted || settled) return
+    aborted = true
+    settled = true
+    try {
+      if (task && typeof task.abort === 'function') task.abort()
+    } catch (e) { /* ignore */ }
+    if (rejectPromise) rejectPromise(makeError('已停止生成', { aborted: true, canFallback: false }))
+  }
+
+  return promise
 }
 
 // 上传使用单独的 uploadFile 适配器;JSON 封装不能当 multipart 用
@@ -223,22 +326,30 @@ function uploadFile(options) {
   return new Promise((resolve, reject) => {
     const token = wx.getStorageSync('accessToken')
     wx.uploadFile({
-      url: BASE_URL + url,
+      url: getBaseUrl() + url,
       filePath,
       name,
       formData,
       timeout,
       header: token ? { Authorization: 'Bearer ' + token } : {},
       success(res) {
+        if (res.statusCode === 401) {
+          handleUnauthorized()
+          reject(makeError('登录已过期,请重新登录', { statusCode: 401 }))
+          return
+        }
         let body = {}
         try { body = JSON.parse(res.data) } catch (e) { /* */ }
         if (res.statusCode >= 200 && res.statusCode < 300 && body.code === 0) {
           resolve(body.data)
         } else {
-          reject(new Error((body && body.message) || '上传失败'))
+          reject(makeError((body && body.message) || '上传失败', {
+            statusCode: res.statusCode,
+            code: body && body.code
+          }))
         }
       },
-      fail: () => reject(new Error('网络异常,请检查连接'))
+      fail: () => reject(makeError('网络异常,请检查连接', { networkError: true }))
     })
   })
 }
@@ -254,10 +365,12 @@ function qs(params) {
 
 module.exports = {
   request,
+  requestText,
   requestStream,
   uploadFile,
   qs,
   BASE_URL,
+  getBaseUrl,
   isLocalDevelopment,
   createUtf8Decoder,
   createSseParser

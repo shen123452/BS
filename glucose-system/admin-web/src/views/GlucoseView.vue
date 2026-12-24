@@ -1,23 +1,39 @@
 <script setup>
-import { ref, reactive, onMounted, watch, computed } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ref, reactive, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Download, Document } from '@element-plus/icons-vue'
 import { patientsApi, glucoseApi } from '../api'
 import { completeDayRange, analysisWindow, formatLocalDate } from '../utils/analysisDates'
 import GlucoseTrend from '../components/GlucoseTrend.vue'
 import AgpProfile from '../components/AgpProfile.vue'
-import { getToken } from '../utils/request'
+import GlucoseForecast from '../components/GlucoseForecast.vue'
+import { getToken, redirectToLogin } from '../utils/request'
 
+const route = typeof useRoute === 'function' ? useRoute() : { query: {} }
 const loading = ref(false)
+const recordsLoading = ref(false)
+const exporting = ref('')
 const errorMsg = ref('')
 let requestVersion = 0
+let recordsVersion = 0
 const patients = ref([])
-const patientId = ref('')
+const patientId = ref(route?.query?.patientId ? String(route.query.patientId) : '')
 const agp = ref(null), agpLoading = ref(false), agpError = ref('')
 let agpVersion = 0
+const forecast = ref(null), forecastLoading = ref(false), forecastError = ref('')
+let forecastVersion = 0
+
+function initialDateRange() {
+  const s = route?.query?.startDate
+  const e = route?.query?.endDate
+  if (typeof s === 'string' && typeof e === 'string' && analysisWindow([s, e])) return [s, e]
+  return completeDayRange(14)
+}
+
 const filters = reactive({
   dataSource: 'CGM',
-  dateRange: completeDayRange(14),
+  dateRange: initialDateRange(),
   summary: null, daily: [], records: [], recordsTotal: 0,
   recordsPage: 1, trend: null
 })
@@ -27,6 +43,33 @@ const params = extra => {
   return window ? { patientId: patientId.value, ...window, dataSource: filters.dataSource, ...extra } : null
 }
 const disableIncompleteDay = date => formatLocalDate(date) >= formatLocalDate(new Date())
+
+function windowDays() {
+  const win = analysisWindow(filters.dateRange)
+  if (!win) return 0
+  const [sy, sm, sd] = win.startDate.split('-').map(Number)
+  const [ey, em, ed] = win.endDate.split('-').map(Number)
+  return Math.max(0, Math.round((new Date(ey, em - 1, ed) - new Date(sy, sm - 1, sd)) / 86_400_000))
+}
+
+function selectedPatient() {
+  return patients.value.find(p => String(p.userId) === String(patientId.value)) || null
+}
+
+function attachSmbgRisk(trend, records) {
+  if (!trend || trend.dataSource !== 'SMBG' || !Array.isArray(trend.points) || !Array.isArray(records) || !records.length) {
+    return trend
+  }
+  const byTime = new Map()
+  for (const r of records) {
+    if (r?.measuredAt && r?.riskFlag) byTime.set(r.measuredAt, r.riskFlag)
+  }
+  if (!byTime.size) return trend
+  return {
+    ...trend,
+    points: trend.points.map(p => (p.riskFlag ? p : { ...p, riskFlag: byTime.get(p.time) || p.riskFlag }))
+  }
+}
 
 const statusMap = {
   QUALIFIED: ['st-success', '达到充分性门槛'],
@@ -42,12 +85,25 @@ const reasonText = {
   INSUFFICIENT_SAMPLES: '样本量不足',
   INSUFFICIENT_SLOT_DAYS: '部分半小时时段覆盖不足7个不同日期'
 }
+const riskFlagMap = {
+  LOW_SEVERE: ['st-danger', '严重偏低'],
+  LOW: ['st-danger', '偏低'],
+  HIGH_SEVERE: ['st-danger', '严重偏高'],
+  HIGH: ['st-warning', '偏高'],
+  NONE: ['st-muted', '无提醒']
+}
 
 async function loadPatients() {
   try {
     const data = await patientsApi.list({ pageNum: 1, pageSize: 100 })
     patients.value = data.records || []
-    if (patients.value.length && !patientId.value) patientId.value = patients.value[0].userId
+    const prev = patientId.value
+    if (route?.query?.patientId) {
+      patientId.value = String(route.query.patientId)
+    } else if (patients.value.length && !patientId.value) {
+      patientId.value = patients.value[0].userId
+    }
+    if (patientId.value && patientId.value === prev) loadAll()
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -55,7 +111,9 @@ async function loadPatients() {
 
 async function loadAll() {
   const version = ++requestVersion
+  recordsVersion++; recordsLoading.value = false
   agpVersion++; agp.value = null; agpError.value = ''; agpLoading.value = false
+  forecastVersion++; forecast.value = null; forecastError.value = ''; forecastLoading.value = false
   if (!patientId.value) { loading.value = false; filters.summary = null; return }
   const query = params({})
   if (!query) {
@@ -70,6 +128,10 @@ async function loadAll() {
   loading.value = true
   errorMsg.value = ''
   filters.summary = null
+  if (filters.dataSource === 'CGM') {
+    loadAgp(query)
+    loadForecast(query)
+  }
   try {
     const [summary, daily, trend, records] = await Promise.all([
       glucoseApi.summary(query), glucoseApi.daily(query), glucoseApi.trend(query),
@@ -78,10 +140,9 @@ async function loadAll() {
     if (version !== requestVersion) return
     filters.summary = summary
     filters.daily = daily
-    filters.trend = trend
     filters.records = records.records || []
     filters.recordsTotal = Number(records.total || 0)
-    if (filters.dataSource === 'CGM') loadAgp(query)
+    filters.trend = attachSmbgRisk(trend, filters.records)
   } catch (e) {
     if (version === requestVersion) errorMsg.value = e.message
   } finally {
@@ -98,42 +159,77 @@ async function loadAgp(query = params({})) {
   finally { if (version === agpVersion) agpLoading.value = false }
 }
 
+async function loadForecast(query = params({})) {
+  if (!query || !glucoseApi.forecast) return
+  const version = ++forecastVersion
+  forecastLoading.value = true; forecastError.value = ''
+  try { const data = await glucoseApi.forecast(query); if (version === forecastVersion) forecast.value = data }
+  catch (e) { if (version === forecastVersion) forecastError.value = e.message || '短期时序预测暂时不可用' }
+  finally { if (version === forecastVersion) forecastLoading.value = false }
+}
+
 async function loadRecords() {
-  const version = ++requestVersion
+  const version = ++recordsVersion
   const query = params({ pageNum: filters.recordsPage, pageSize: 20 })
   if (!patientId.value || !query) return
+  recordsLoading.value = true
   try {
     const data = await glucoseApi.records(query)
-    if (version !== requestVersion) return
+    if (version !== recordsVersion) return
     filters.records = data.records || []
     filters.recordsTotal = Number(data.total || 0)
+    if (filters.dataSource === 'SMBG' && filters.trend) {
+      filters.trend = attachSmbgRisk(filters.trend, filters.records)
+    }
   } catch (e) {
-    ElMessage.error(e.message)
+    if (version === recordsVersion) ElMessage.error(e.message)
+  } finally {
+    if (version === recordsVersion) recordsLoading.value = false
   }
 }
 
 async function exportFile(format = 'csv') {
   const query = params({})
-  if (!query) return
+  if (!query || exporting.value) return
+  exporting.value = format
   try {
     const xlsx = format === 'xlsx'
-    const response = await fetch((xlsx ? glucoseApi.exportXlsxUrl : glucoseApi.exportUrl)(query), { headers: { Authorization: `Bearer ${getToken()}` } })
-    if (response.status === 401) { localStorage.removeItem('accessToken'); location.href = '/login'; return }
+    const response = await fetch((xlsx ? glucoseApi.exportXlsxUrl : glucoseApi.exportUrl)(query), {
+      headers: { Authorization: `Bearer ${getToken()}` }
+    })
+    if (response.status === 401) {
+      redirectToLogin()
+      return
+    }
     if (!response.ok) {
       let message = '导出失败'
       try { message = (await response.json()).message || message } catch { /* csv error */ }
       throw new Error(message)
     }
     const blob = await response.blob()
-    const url = URL.createObjectURL(blob); const anchor = document.createElement('a')
-    anchor.href = url; anchor.download = `glucose-${patientId.value}-${filters.dataSource}.${xlsx ? 'xlsx' : 'csv'}`; anchor.click(); URL.revokeObjectURL(url)
-  } catch (e) { ElMessage.error(e.message) }
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `glucose-${patientId.value}-${filters.dataSource}.${xlsx ? 'xlsx' : 'csv'}`
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    exporting.value = ''
+  }
 }
 
 watch([patientId, () => filters.dataSource, () => filters.dateRange], () => {
   filters.recordsPage = 1
   loadAll()
 }, { deep: true })
+
+watch(() => route?.query?.patientId, nextId => {
+  if (nextId && String(nextId) !== String(patientId.value)) {
+    patientId.value = String(nextId)
+  }
+})
 
 onMounted(loadPatients)
 </script>
@@ -147,7 +243,9 @@ onMounted(loadPatients)
           <el-option v-for="p in patients" :key="p.userId" :value="p.userId"
                      :label="`${p.realName || p.username} (${p.username})`" />
         </el-select>
-        <span v-if="patients.find(p => p.userId === patientId)?.dataMode === 'DEMO'" class="status-tag st-demo">演示数据</span>
+        <span v-if="selectedPatient()" class="status-tag" :class="selectedPatient().dataMode === 'DEMO' ? 'st-demo' : 'st-muted'">
+          {{ selectedPatient().dataMode === 'DEMO' ? '演示数据' : selectedPatient().dataMode === 'REAL' ? '真实数据' : '性质未标注' }}
+        </span>
       </div>
 
       <div class="filter-group">
@@ -166,8 +264,8 @@ onMounted(loadPatients)
       <div class="spacer" />
 
       <div class="export-group">
-        <el-button :icon="Download" :disabled="!patientId || loading" @click="exportFile('csv')">导出 CSV</el-button>
-        <el-button :icon="Document" :disabled="!patientId || loading" @click="exportFile('xlsx')">导出 Excel</el-button>
+        <el-button :icon="Download" :loading="exporting === 'csv'" :disabled="!patientId || loading || !!exporting" @click="exportFile('csv')">导出 CSV</el-button>
+        <el-button :icon="Document" :loading="exporting === 'xlsx'" :disabled="!patientId || loading || !!exporting" @click="exportFile('xlsx')">导出 Excel</el-button>
       </div>
       <span class="toolbar-hint">按已结束的完整自然日计算</span>
     </div>
@@ -192,7 +290,7 @@ onMounted(loadPatients)
             有效监测时长 <strong class="mono-num">{{ Math.round(filters.summary.validMonitoringMinutes / 6) / 10 }}</strong> 小时
           </span>
           <span v-if="filters.summary.eligiblePointCount != null" class="metric-pill">
-            目标覆盖: <strong class="mono-num">{{ filters.summary.eligiblePointCount }}</strong> 达标 / {{ filters.summary.unconfiguredTargetCount }} 未配置
+            目标评估: <strong class="mono-num">{{ filters.summary.inTargetCount ?? '—' }}</strong> 达标 / <strong class="mono-num">{{ filters.summary.eligiblePointCount }}</strong> 有目标 / {{ filters.summary.unconfiguredTargetCount }} 未配置
           </span>
         </div>
       </div>
@@ -231,9 +329,12 @@ onMounted(loadPatients)
       <!-- 主数据分析行：趋势图 + TIR/GMI 概览 -->
       <div class="analysis-main-row" :class="{ 'has-summary': filters.summary.tir != null || filters.summary.gmi != null || filters.summary.measurementInRangeRate != null }">
         <div class="panel trend-panel">
-          <GlucoseTrend :trend="filters.trend" :low="filters.summary.targetLow" :high="filters.summary.targetHigh" />
+          <GlucoseTrend :trend="filters.trend"
+                        :low="filters.dataSource === 'CGM' ? filters.summary.targetLow : null"
+                        :high="filters.dataSource === 'CGM' ? filters.summary.targetHigh : null"
+                        :window-days="windowDays()" />
         </div>
-        
+
         <aside v-if="filters.summary.tir != null || filters.summary.gmi != null || filters.summary.measurementInRangeRate != null"
                class="panel summary-panel" aria-label="血糖核心质控指标">
           <section v-if="filters.summary.tir != null" class="summary-section">
@@ -242,7 +343,7 @@ onMounted(loadPatients)
               <span class="tir-pill">CGM 黄金标准</span>
             </div>
             <div class="metric-value tir-value mono-num">{{ filters.summary.tir }}%</div>
-            
+
             <!-- 胶囊分段组成条 -->
             <div class="tir-bar-container">
               <div class="tir-bar" role="img" :aria-label="`高于目标 ${filters.summary.tar}%，目标内 ${filters.summary.tir}%，低于目标 ${filters.summary.tbr}%`">
@@ -278,6 +379,9 @@ onMounted(loadPatients)
           </section>
         </aside>
       </div>
+
+      <!-- 短期时序预测（CGM 专属） -->
+      <GlucoseForecast v-if="filters.dataSource === 'CGM'" :forecast="forecast" :loading="forecastLoading" :error="forecastError" @retry="loadForecast()" />
 
       <!-- 下方：AGP 日间分位分布 + 每日统计 -->
       <div class="analysis-lower-row" :class="{ 'with-agp': filters.dataSource === 'CGM' }">
@@ -321,7 +425,7 @@ onMounted(loadPatients)
           <h2 class="section-title">原始记录明细</h2>
           <span class="muted-caption">共 {{ filters.recordsTotal }} 条记录</span>
         </div>
-        <el-table :data="filters.records" v-loading="loading" size="small">
+        <el-table :data="filters.records" v-loading="recordsLoading" size="small">
           <el-table-column prop="measuredAt" label="测量时间" width="180">
             <template #default="{ row }"><span class="mono-num">{{ row.measuredAt }}</span></template>
           </el-table-column>
@@ -339,11 +443,11 @@ onMounted(loadPatients)
               <span class="type-tag">{{ row.measureTypeLabel || '连续监测采样' }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="riskFlag" label="提醒标记" width="110">
+          <el-table-column prop="riskFlag" label="提醒标记" width="118">
             <template #default="{ row }">
-              <span v-if="row.riskFlag === 'LOW'" class="status-tag st-danger">偏低</span>
-              <span v-else-if="row.riskFlag === 'HIGH'" class="status-tag st-warning">偏高</span>
-              <span v-else class="status-tag st-muted">正常</span>
+              <span class="status-tag" :class="(riskFlagMap[row.riskFlag] || riskFlagMap.NONE)[0]">
+                {{ (riskFlagMap[row.riskFlag] || riskFlagMap.NONE)[1] }}
+              </span>
             </template>
           </el-table-column>
           <el-table-column prop="note" label="备注说明" min-width="150" />
@@ -363,7 +467,7 @@ onMounted(loadPatients)
 </template>
 
 <style scoped>
-.filter-toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.filter-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .filter-group { display: flex; align-items: center; gap: 10px; }
 .export-group { display: flex; align-items: center; gap: 8px; }
 .toolbar-hint { font-size: 12px; color: var(--color-ink-faint); margin-left: 4px; }
@@ -371,31 +475,29 @@ onMounted(loadPatients)
 /* 充分性状态条 */
 .analysis-status {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-  padding: 14px 20px; background: #FFFFFF; border: 1px solid var(--color-border);
-  border-radius: var(--radius-md); box-shadow: var(--shadow-card); margin-bottom: 20px;
+  padding: 12px 18px; background: var(--color-surface); border: 1px solid var(--color-border);
+  border-radius: var(--radius-md); margin-bottom: 16px;
 }
-.analysis-qualified { border-left: 4px solid var(--color-success); }
+.analysis-qualified { border-color: #A7F3D0; background: #FAFFFC; }
 .status-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.status-metrics { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.status-metrics { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .metric-pill { font-size: 12.5px; color: var(--color-ink-muted); }
 
-/* 指标卡片网格 */
+/* 五项指标条：单层面板 + 1px 网格线，响应式折行无残留边缘竖线 */
 .metric-grid {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 16px; margin-bottom: 20px;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px;
+  padding: 0; overflow: hidden; margin-bottom: 20px; background: var(--color-border);
 }
 .metric-card {
-  padding: 16px 18px; border-radius: var(--radius-sm); background: #F8FAFC;
-  border: 1px solid #EDF2F7; display: flex; flex-direction: column;
-  transition: all 0.2s ease;
+  padding: 18px 20px; display: flex; flex-direction: column;
+  background: var(--color-surface);
 }
-.metric-card:hover { background: #FFFFFF; border-color: #CBD5E1; box-shadow: var(--shadow-card); transform: translateY(-1px); }
-.metric-label { font-size: 12.5px; font-weight: 500; color: var(--color-ink-muted); margin-bottom: 6px; }
-.metric-value { font-size: 26px; line-height: 1.1; font-weight: 700; color: var(--color-ink); letter-spacing: -0.02em; }
-.metric-value small { font-size: 12px; font-weight: 400; color: var(--color-ink-muted); margin-left: 4px; }
+.metric-label { font-size: 12px; font-weight: 500; color: var(--color-ink-muted); margin-bottom: 8px; }
+.metric-value { font-size: 28px; line-height: 1.2; font-weight: 600; color: var(--color-ink); letter-spacing: -0.02em; }
+.metric-value small { font-size: 12px; font-weight: 400; color: var(--color-ink-faint); margin-left: 3px; }
 .metric-desc { font-size: 11.5px; color: var(--color-ink-faint); margin-top: 6px; }
 .highlight-high { color: var(--color-danger); }
-.highlight-low { color: #2563EB; }
+.highlight-low { color: var(--color-primary); }
 .highlight-cv { color: var(--color-warning); }
 
 /* 主数据区 */
@@ -406,40 +508,40 @@ onMounted(loadPatients)
 .analysis-lower-row.with-agp { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
 .trend-panel :deep(.trend-section) { margin-top: 0; padding-top: 0; border: 0; }
 
-/* 质控右侧指标卡 */
-.summary-panel { display: flex; flex-direction: column; gap: 22px; justify-content: center; }
-.summary-section {
-  padding: 16px; border-radius: var(--radius-sm); background: #F8FAFC; border: 1px solid #EDF2F7;
-}
-.summary-title-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.summary-section h2 { font-size: 15px; font-weight: 700; margin: 0; color: var(--color-ink); }
+/* 质控右侧指标区：通过细分隔线分层 */
+.summary-panel { display: flex; flex-direction: column; justify-content: flex-start; gap: 0; }
+.summary-section { padding: 16px 0; border-top: 1px solid var(--color-border); }
+.summary-section:first-child { padding-top: 0; border-top: 0; }
+.summary-section:last-child { padding-bottom: 0; }
+.summary-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.summary-section h2 { font-size: 14px; font-weight: 600; margin: 0; color: var(--color-ink); }
 .muted-title { font-size: 13.5px; font-weight: 600; color: var(--color-ink); }
-.tir-pill { font-size: 11px; font-weight: 600; background: #ECFDF5; color: #059669; padding: 2px 6px; border-radius: 4px; }
-.smbg-pill { font-size: 11px; font-weight: 600; background: #EFF6FF; color: #2563EB; padding: 2px 6px; border-radius: 4px; }
-.gmi-pill { font-size: 11px; font-weight: 600; background: #F3E8FF; color: #7C3AED; padding: 2px 6px; border-radius: 4px; }
+.tir-pill { font-size: 11px; font-weight: 500; background: var(--color-success-subtle); color: var(--color-success); padding: 2px 7px; border-radius: var(--radius-xs); border: 1px solid #A7F3D0; }
+.smbg-pill { font-size: 11px; font-weight: 500; background: var(--color-primary-subtle); color: var(--color-primary-strong); padding: 2px 7px; border-radius: var(--radius-xs); border: 1px solid #DBEAFE; }
+.gmi-pill { font-size: 11px; font-weight: 500; background: #F5F3FF; color: var(--color-demo); padding: 2px 7px; border-radius: var(--radius-xs); border: 1px solid #DDD6FE; }
 
-.tir-value { color: #059669; font-size: 36px; font-weight: 800; letter-spacing: -0.03em; }
-.smbg-rate { color: #2563EB; font-size: 32px; font-weight: 800; }
-.gmi-value { color: #7C3AED; font-size: 32px; font-weight: 800; }
+.tir-value { color: var(--color-success); font-size: 30px; font-weight: 600; letter-spacing: -0.02em; }
+.smbg-rate { color: var(--color-primary); font-size: 30px; font-weight: 600; }
+.gmi-value { color: var(--color-ink); font-size: 30px; font-weight: 600; }
 
 .tir-bar-container { margin: 12px 0 8px; }
 .tir-bar {
-  display: flex; width: 100%; height: 14px; border-radius: var(--radius-pill);
-  overflow: hidden; box-shadow: inset 0 1px 3px rgba(0,0,0,0.1);
+  display: flex; width: 100%; height: 12px; border-radius: var(--radius-pill);
+  overflow: hidden; background: var(--color-surface-subtle); gap: 1px;
 }
-.tir-bar .tar { background: linear-gradient(90deg, #F59E0B 0%, #D97706 100%); }
-.tir-bar .tir { background: linear-gradient(90deg, #10B981 0%, #059669 100%); }
-.tir-bar .tbr { background: linear-gradient(90deg, #EF4444 0%, #DC2626 100%); }
+.tir-bar .tar { background: var(--color-warning); }
+.tir-bar .tir { background: var(--color-success); }
+.tir-bar .tbr { background: var(--color-danger); }
 
 .tir-bar-labels {
-  display: flex; justify-content: space-between; font-size: 11px; color: var(--color-ink-muted);
-  margin-top: 6px; font-weight: 500;
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--color-ink-muted);
+  margin-top: 8px; font-weight: 500;
 }
 .dot-swatch { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; }
-.sw-tar { background: #D97706; }
-.sw-tir { background: #059669; }
-.sw-tbr { background: #DC2626; }
-.metric-note { font-size: 11.5px; color: var(--color-ink-faint); line-height: 1.6; margin: 8px 0 0; }
+.sw-tar { background: var(--color-warning); }
+.sw-tir { background: var(--color-success); }
+.sw-tbr { background: var(--color-danger); }
+.metric-note { font-size: 12px; color: var(--color-ink-faint); line-height: 1.6; margin: 8px 0 0; }
 
 /* 每日与原始记录表 */
 .panel-header-clean {
@@ -448,16 +550,16 @@ onMounted(loadPatients)
 .panel-header-clean .section-title { margin: 0; }
 .muted-caption { font-size: 12px; color: var(--color-ink-faint); }
 .bold-num { font-weight: 600; color: var(--color-ink); }
-.text-low { color: #2563EB; font-weight: 500; }
+.text-low { color: var(--color-primary); font-weight: 500; }
 .text-high { color: var(--color-danger); font-weight: 500; }
-.record-val { font-size: 14px; font-weight: 700; color: var(--color-ink); margin-right: 4px; }
+.record-val { font-size: 14px; font-weight: 600; color: var(--color-ink); margin-right: 4px; }
 .unit-sub { font-size: 11px; color: var(--color-ink-faint); }
-.source-tag { font-size: 11px; font-weight: 600; background: #F1F5F9; color: var(--color-ink-muted); padding: 2px 6px; border-radius: 4px; }
+.source-tag { font-size: 11.5px; font-weight: 600; background: var(--color-surface-subtle); border: 1px solid var(--color-border); color: var(--color-ink-muted); padding: 1px 6px; border-radius: var(--radius-xs); }
 .type-tag { font-size: 12px; color: var(--color-ink-muted); }
 
 .records-panel { margin-top: 20px; }
 .analysis-error {
-  padding: 24px; color: var(--color-danger); background: var(--color-danger-subtle);
+  padding: 20px; color: var(--color-danger); background: var(--color-danger-subtle);
   border: 1px solid #FECACA; border-radius: var(--radius-sm); margin-top: 20px;
 }
 
@@ -467,7 +569,8 @@ onMounted(loadPatients)
 }
 @media (max-width: 767px) {
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-card { padding: 14px 16px; }
   .metric-value { font-size: 22px; }
-  .tir-value { font-size: 30px; }
+  .tir-value { font-size: 26px; }
 }
 </style>

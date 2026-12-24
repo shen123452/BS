@@ -2,6 +2,7 @@
 // This script never accepts or writes a model API key; it uses the local admin API.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
@@ -45,7 +46,8 @@ async function api(method, route, token, body) {
 }
 
 const captcha = await api('GET', '/api/common/captcha')
-const redisPath = process.env.REDIS_CLI || 'D:/Redis-x64-5.0.14.1/redis-cli.exe'
+const redisBin = process.env.REDIS_BIN || process.env.REDIS_SERVER
+const redisPath = process.env.REDIS_CLI || (redisBin ? path.join(path.dirname(redisBin), 'redis-cli.exe') : 'D:/Redis-x64-5.0.14.1/redis-cli.exe')
 const redisEnv = { ...process.env }
 if (process.env.REDIS_PASSWORD) redisEnv.REDISCLI_AUTH = process.env.REDIS_PASSWORD
 const redis = spawnSync(redisPath, ['-h', '127.0.0.1', '-p', process.env.REDIS_PORT || '6379', '--raw', 'GET', 'auth:cap:' + captcha.captchaId], {

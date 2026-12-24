@@ -4,7 +4,13 @@
 
 ## 当前状态
 
-2026-11-13：已导出 Figma 原生备份、18 页汇总 PDF 和离线页面预览，并根据原型实现新一轮前端界面。管理端采用左侧导航、三项工作台概览、待处理预警与处理抽屉、并排趋势/TIR/GMI、AGP 和每日统计；小程序更新登录、首页、录入/成功、记录、分析、问答与个人中心。管理端 22 项、患者端 32 项行为测试通过，管理端生产构建和微信 WXML/WXSS 编译通过。Web 使用隔离合成响应检查桌面与390px页面；小程序目前仅完成源文件布局预览，原生模拟器和真机验收仍待进行。以下日期记录为各轮历史验收，不代表本轮重新执行了后端、数据库或模型联调。
+2026-12-24：已完成三端闭环与工程体检修复：
+- **智能问答升级**：已实现患者端 SSE 流式分块回答（`POST /api/app/qa/ask/stream`，流式失败自动降级同步接口），管理端新增 AI 引用溯源接口（`GET /api/admin/qa/messages/{id}/sources`）并在会话抽屉支持原文核验；问答上下文补充同会话历史、用药、预警与短期趋势摘要。
+- **短期 CGM 趋势推算参考**：新增非诊断性的短期 30/60 分钟趋势推算接口（患者端 `GET /api/app/analysis/forecast`、管理端 `GET /api/admin/analysis/patient/{patientId}/forecast`，基于 5 分钟网格重采样 + 阻尼 Holt 双指数平滑），显式返回完整 `baseTime`、`stale`、`isHistoricalWindow`、`severe` 与 95% 预测区间，仅在连续 CGM 数据充足时展示。
+- **医患随访闭环补齐**：预警列表按待处理优先排序并默认排除 `INVALIDATED`，医生处理预警时递增 `noticeVersion` 并返回 `handlerName`；患者端首页排除历史/失效预警角标、新增医生人工回复提醒，个人中心展示绑定医生；管理端补齐严重异常风险标记、跨页患者深链与 SMBG/CGM 口径隔离。
+- **工程与测试可移植化**：统一 `.gitattributes` 行尾规范、清理 `.impeccable/review/` 冗余截图并忽略 `.cloudbase/`，验收与审查脚本解除本机硬编码路径改为环境变量优先。
+
+2026-11-13：已根据原型实现新一轮前端界面（管理端左侧导航、三项工作台概览、待处理预警与处理抽屉、并排趋势/TIR/GMI、AGP 和每日统计；小程序登录、首页、录入/成功、记录、分析、问答与个人中心）。以下日期记录为各轮历史验收，不代表自动重跑了外部模型或真机联调。
 
 P0 主线及首批 P1 功能已完成本地隔离验收；阿里百炼真实问答联调通过，微信开发者工具/真机和生产部署仍待验收。患者端为**微信原生小程序**（WXML/WXSS/JS、CommonJS），不是 uni-app。
 
@@ -80,7 +86,7 @@ npm ci
 npm run dev
 ```
 
-打开 <http://127.0.0.1:5174>。开发服务将 `/api` 转发到后端 8083。生产用 `npm run build`；需由 Nginx 代理同源 API，并配置 SPA 路由回退。
+打开 <http://127.0.0.1:5174>（默认绑定 `127.0.0.1`，如需局域网访问可设置 `VITE_HOST=0.0.0.0`）。开发服务将 `/api` 转发到后端 8083。生产用 `npm run build`；需由 Nginx 代理同源 API，并配置 SPA 路由回退。
 
 ### 微信原生患者端
 
@@ -104,20 +110,21 @@ java -jar target/glucose-backend.jar --spring.profiles.active=dev --app.demo.ena
 
 - 认证与权限：验证码、JWT、凭证失效、医生行级授权与即时解绑。
 - 记录与导入：手工录入改删、分钟内重复检查、CSV 预检/错误明细/确认/撤销及幂等。
-- 分析与提醒：完整日统计、一致版本快照、CGM 缺测断线与 SMBG 离散点、合格 CGM 的 GMI 与 30 分钟 AGP 分位图、预警事件合并/过期/处理版本冲突。
-- 用药与随访：已有用药计划、每日服用/跳过/撤销、历史只读与停用留痕；医生可在绑定患者的问答会话中发送人工回复。
+- 分析与提醒：完整日统计、一致版本快照、CGM 缺测断线与 SMBG 离散点、合格 CGM 的 GMI 与 30 分钟 AGP 分位图、非诊断性 30/60 分钟短期 CGM 趋势推算参考（`/forecast`，带 `baseTime`/`stale`/`isHistoricalWindow`/`severe` 标识）、预警事件合并/过期/处理版本冲突与处理通知递增。
+- 用药与随访：已有用药计划、每日服用/跳过/撤销、历史只读与停用留痕；医生可在绑定患者的问答会话中发送人工回复，患者端首页展示新回复提醒与主管医生信息。
 - 资料与隐私：生日清除、六类 SMBG 目标、隐私确认、注销及本人业务数据清理。
-- 问答与知识库：会话事务、重复请求回放、失败恢复、当前索引过滤、引用快照、模型超时/限流和降级。
-- 管理界面：患者/医生管理、记录趋势、GMI/AGP、预警、问答记录与人工回复、知识库、按权限导出 CSV / Excel；桌面侧栏导航、表格层次与窄屏适配。
+- 问答与知识库：会话事务、SSE 流式分块问答（`POST /api/app/qa/ask/stream`，失败降级同步 `/ask`）、重复请求回放、失败恢复、当前索引过滤、引用快照（患者端与管理端 `/api/admin/qa/messages/{id}/sources` 均可核验）、模型超时/限流和降级。
+- 管理界面：患者/医生管理、记录趋势、GMI/AGP、短期趋势推算、预警处理、问答记录（含 AI 引用核验与人工回复）、知识库、跨页患者深链、按权限导出 CSV / Excel；桌面侧栏导航、表格层次与窄屏适配。
 
-管理端已有受权限限制的 CSV / Excel（XLSX）导出与工作台概览；订阅提醒和分块回答仍属于后续 P1/P2。真实微信、知识库临床内容审核、生产迁移及多实例容量验证仍待验收；百炼真实调用已通过本地限定场景验证。
+管理端已有受权限限制的 CSV / Excel（XLSX）导出与工作台概览；SSE 流式分块回答与短期 CGM 趋势推算参考已实现，微信订阅消息推送仍属于后续 P1/P2。真实微信、知识库临床内容审核、生产迁移及多实例容量验证仍待验收；百炼真实调用已通过本地限定场景验证。
 
 ## 验证
 
 在 backend 和 admin-web 目录分别运行：
 
 ```powershell
-# backend
+# backend（单测或完整打包）
+mvn -B -ntp test
 mvn -B -ntp package
 # admin-web
 npm test
@@ -127,13 +134,16 @@ npm run build
 在项目根目录运行：
 
 ```powershell
-node --test glucose-system/tests/patient-miniapp.test.cjs
-node glucose-system/tests/local-acceptance.mjs
-node glucose-system/tests/runtime-contract.mjs
 npm test --prefix glucose-system/tests
- npm test --prefix glucose-system/tests
+node glucose-system/tests/runtime-contract.mjs
+node glucose-system/tests/local-acceptance.mjs
 ```
 
-第二条需要已启动的 Docker、`mysql:8.4` 和 `redis:7` 镜像及最新后端 jar。端口 13316、16386、18083 须空闲；脚本只创建自己的临时容器、导入文件和测试服务，随机凭据只在进程内，结束自动清理。不会连接已有业务库或调用真实微信/模型。
+本地测试与审查脚本支持以下环境变量覆盖本机工具路径或端口（未设置时回落默认本地路径）：
 
-第三条只读取当前 8083 服务的接口定义，确认“当前时间”新增录入不要求客户端填写 measuredAt，同时编辑接口仍要求明确时间。修改源码或重新打包不会自动更新已经运行的 Java 进程；若出现 `measuredAt 不能为空`，应重启本项目后端后再执行此检查，不需要清库或修改小程序时间。
+- 后端/服务：`RUNTIME_BASE`（默认 `http://127.0.0.1:8083`）、`BACKEND_JAR` / `ACCEPTANCE_BACKEND_JAR`、`ADMIN_PORT`（默认 `5174`）、`REVIEW_BASE`
+- 本地中间件/浏览器/微信工具：`MYSQL_BIN` / `MYSQL_CLIENT`、`REDIS_BIN` / `REDIS_SERVER`、`REDIS_CLI`、`CHROME_BIN`、`WECHAT_DEVTOOLS_CLI` / `WECHAT_CLI`
+
+第三条 `local-acceptance.mjs` 需要已启动的 Docker、`mysql:8.4` 和 `redis:7` 镜像及最新后端 jar（默认读取 `glucose-system/backend/target/glucose-backend.jar`，可通过 `BACKEND_JAR` 覆盖）。端口 13316、16386、18083 须空闲；脚本只创建自己的临时容器、导入文件和测试服务，随机凭据只在进程内，结束自动清理。不会连接已有业务库或调用真实微信/模型。
+
+第二条 `runtime-contract.mjs` 只读取当前 8083 服务的 OpenAPI 定义，确认核心接口契约（包括新增录入可选 `measuredAt`、编辑接口必填 `measuredAt`、短期预测 `/forecast`、SSE 流式问答 `/ask/stream` 与管理端引用溯源 `/api/admin/qa/messages/{id}/sources`）。修改源码或重新打包不会自动更新已经运行的 Java 进程；若校验失败，应重启本项目后端后再执行此检查，不需要清库或修改小程序时间。

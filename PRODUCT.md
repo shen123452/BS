@@ -33,12 +33,13 @@ web
 
 ## Capabilities and Constraints
 
-- 患者端：微信登录、隐私确认、档案、SMBG 录入与改删、CGM CSV 预检/确认/撤销、今日概览、7/14/30 天分析、GMI、AGP 风格分位图、用药计划与打卡、预警列表、智能问答（含引用与重试）、注销。
-- 管理端：账密 + 验证码登录、工作台概览、患者管理与医生绑定、血糖记录与趋势、GMI/AGP、预警处理、问答记录与医生人工回复、知识库与索引、医生账号管理、CSV/Excel 导出。
+- 患者端：微信登录、隐私确认、档案（含绑定医生信息）、SMBG 录入与改删、CGM CSV 预检/确认/撤销、今日概览（含医生人工回复提醒）、7/14/30 天分析、GMI、AGP 风格分位图、短期 CGM 趋势推算参考（30/60 分钟）、用药计划与打卡、预警列表（含医生处理人与随访备注）、智能问答（支持 SSE 流式回答、引用与重试）、注销。
+- 管理端：账密 + 验证码登录、工作台概览、患者管理与医生绑定、血糖记录与趋势、GMI/AGP、短期 CGM 趋势推算参考、预警处理、问答记录（含 AI 引用核验与医生人工回复）、知识库与索引、医生账号管理、CSV/Excel 导出。
 - 固定三角色：PATIENT、DOCTOR、ADMIN；医生只能访问绑定患者，管理员访问健康数据留审计。
 - 指标口径属于产品事实：SMBG 是稀疏测量点；CGM 缺口必须断线；TIR/TAR/TBR 互斥；GMI 不等于实验室 HbA1c；未配置目标时不能判为正常。
+- 短期趋势推算定位为“基于近期连续 CGM 的非诊断短期趋势推算参考”（阻尼 Holt 双指数平滑，30/60 分钟）：仅在尾部连续 CGM 点充足时展示，必须明确标注含日期的基准时间、实时/历史窗口状态、不确定性区间与回测误差，不构成临床诊断、预警替代或调药依据。
 - 真实与演示数据必须持续可辨；状态不能只靠颜色表达；数字使用 tabular numerals，便于比较。
-- 不实现 MAGE、MODD、预测、病因鉴别、设备直连、在线处方与支付。
+- 不实现 MAGE、MODD、病因鉴别、设备直连、在线处方与支付。
 
 ## Brand Commitments
 
@@ -46,10 +47,9 @@ web
 
 ## Evidence on Hand
 
-- 完整开发规格：[docs/开发文档-血糖时序监测与智能问答系统.md](docs/开发文档-血糖时序监测与智能问答系统.md)
-- 前端规范：[docs/前端开发规范.md](docs/前端开发规范.md)
-- 开发进度与验收记录：[docs/开发推进计划.md](docs/开发推进计划.md)
-- 现有界面截图与浏览器验收证据：`docs/ui-review-2026-10-24/`、`docs/miniapp-ux-2026-10-25/`
+- 仓库内权威文档与规格：[PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md)、[glucose-system/README.md](glucose-system/README.md)、[sql/schema.sql](sql/schema.sql)
+- 自动化测试与本地验收脚本：`glucose-system/backend/src/test/`、`glucose-system/admin-web/tests/`、`glucose-system/tests/`（运行产物统一写入 gitignored 的 `glucose-system/tests/.artifacts/`）
+- 历史开发规格与前期界面复核原件（原本地 `docs/` 归档目录）未纳入本代码仓库，不在仓库内维护失效路径；产品事实与最新验收以当前仓库源码与测试结果为准。
 - 本地合成演示数据生成器与 DEMO 账号；没有真实患者数据可用于界面展示，设计中不得伪造真实病例或临床结论。
 
 ## Product Principles

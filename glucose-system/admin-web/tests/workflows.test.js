@@ -116,10 +116,24 @@ test('医生表单校验并在失败后保留密码和姓名', async () => {
   p.dialog.form.password = 'synthetic-password'; await p.submit()
   assert.equal(calls, 1); assert.equal(p.dialog.form.realName, '测试医生'); assert.equal(p.dialog.form.password, 'synthetic-password'); assert.equal(p.dialog.error, '暂不可用')
 })
-test('知识库编辑失败保留正文和来源', async () => {
-  const p = page('KbView.vue', 'dialog, submit', { kbApi: { update: async () => { throw Error('保存失败') } } })
-  p.dialog.mode = 'edit'; p.dialog.id = '500'; p.dialog.form = { title: '资料', sourceTitle: '来源', content: '完整正文', sourceUrl: '' }
-  await p.submit(); assert.equal(p.dialog.form.content, '完整正文'); assert.equal(p.dialog.form.sourceTitle, '来源'); assert.equal(p.dialog.error, '保存失败')
+test('知识库编辑失败保留正文和来源，且支持 indexStatus 筛选与 publishedOn 回传', async () => {
+  const listCalls = []
+  const updateCalls = []
+  const p = page('KbView.vue', 'dialog, query, load, submit', {
+    kbApi: {
+      list: async q => { listCalls.push(q); return { records: [], total: 0 } },
+      update: async (id, body) => { updateCalls.push({ id, body }); throw Error('保存失败') }
+    }
+  })
+  p.query.indexStatus = 'FAILED'
+  await p.load()
+  assert.equal(listCalls[0].indexStatus, 'FAILED')
+
+  p.dialog.mode = 'edit'; p.dialog.id = '500'
+  p.dialog.form = { title: '资料', category: '基础概念', sourceTitle: '来源', content: '完整正文', sourceUrl: '', publishedOn: '2026-05-01' }
+  await p.submit()
+  assert.equal(updateCalls[0].body.publishedOn, '2026-05-01')
+  assert.equal(p.dialog.form.content, '完整正文'); assert.equal(p.dialog.form.sourceTitle, '来源'); assert.equal(p.dialog.error, '保存失败')
 })
 test('人工回复失败保留正文及幂等编号，发送成功但刷新失败不误报发送失败', async () => {
   let fail = true, calls = []

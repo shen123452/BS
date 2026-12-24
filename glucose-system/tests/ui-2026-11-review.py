@@ -1,6 +1,7 @@
 """Local, isolated UI review. API responses are synthetic; no business data is written."""
 from pathlib import Path
 import json
+import os
 import re
 import shutil
 from urllib.parse import urlparse
@@ -12,12 +13,16 @@ ROOT=Path(__file__).resolve().parents[2]
 MINI=ROOT/'glucose-system/patient-miniapp'
 OUT=Path(__file__).resolve().parent/'.artifacts/ui-implementation-2026-11-13'
 OUT.mkdir(parents=True,exist_ok=True)
-BASE='http://127.0.0.1:5176'
+ADMIN_PORT=os.environ.get('ADMIN_PORT','5174')
+BASE=os.environ.get('REVIEW_BASE',f'http://127.0.0.1:{ADMIN_PORT}')
+CHROME_BIN=os.environ.get('CHROME_BIN',r'C:\Program Files\Google\Chrome\Application\chrome.exe')
 patients=[{'userId':201,'username':'demo_201','realName':'演示患者01','dataMode':'DEMO','status':1}]
-alerts=[{'id':str(i),'version':'1','patientId':201,'alertType':'LOW' if i%2 else 'HIGH','level':3 if i<3 else 2,'dataSource':'CGM','startAt':'2026-11-12 08:00:00','endAt':'2026-11-12 08:25:00','minGlucose':3.2,'maxGlucose':12.6,'sampleCount':6,'handleStatus':'PENDING','message':'请核对异常读数与近期情况。'} for i in range(1,6)]
+alerts=[{'id':str(i),'version':'1','patientId':201,'alertType':'LOW' if i%2 else 'HIGH','level':3 if i<3 else 2,'dataSource':'CGM','startAt':'2026-11-12 08:00:00','endAt':'2026-11-12 08:25:00','minGlucose':3.2,'maxGlucose':12.6,'sampleCount':6,'handleStatus':'PENDING','handlerName':'','message':'请核对异常读数与近期情况。'} for i in range(1,6)]
 summary={'metricStatus':'QUALIFIED','reasonCodes':[],'pointCount':4002,'avgGlucose':7.1,'minGlucose':3.2,'maxGlucose':12.6,'sd':1.7,'cv':23.94,'dataAdequacy':.993,'tir':90,'tar':8,'tbr':2,'gmi':6.37,'targetLow':3.9,'targetHigh':10,'measurementInRangeRate':None,'startDate':'2026-10-30','validMonitoringMinutes':20010,'maxAt':'2026-11-09 13:20','minAt':'2026-11-06 08:10'}
 trend={'dataSource':'CGM','totalPoints':4002,'displayPoints':120,'gaps':[],'points':[{'time':f'2026-11-12 {i//12:02d}:{(i%12)*5:02d}:00','value':round(7+__import__('math').sin(i/5)*1.8,1)} for i in range(120)]}
 agp={'qualifiedSlotCount':47,'targetLow':3.9,'targetHigh':10,'slots':[{'time':f'{i//2:02d}:{i%2*30:02d}','p5':4.2 if i!=20 else None,'p25':5.6 if i!=20 else None,'p50':7+__import__('math').sin(i/6) if i!=20 else None,'p75':8.2 if i!=20 else None,'p95':10 if i!=20 else None,'coveredDays':14,'sampleCount':80} for i in range(48)]}
+forecast={'dataSource':'CGM','dataKind':'DEMO','startDate':'2026-10-30','endDate':'2026-11-13','status':'READY','reasonCodes':[],'modelName':'阻尼 Holt 双指数平滑 (α=0.45, β=0.25, φ=0.85)','stepMinutes':5,'horizonMinutes':60,'usedPoints':16,'baseTime':'2026-11-12 23:55:00','stale':True,'isHistoricalWindow':True,'severe':False,'latestGlucose':7.2,'pred30Min':7.5,'pred60Min':7.7,'trendDirection':'RISING','riskLevel':'IN_RANGE','mae':0.16,'rmse':0.21,'targetLow':3.9,'targetHigh':10.0,'history':[{'time':f'2026-11-12 23:{i*5:02d}:00','value':round(6.8+i*0.04,2)} for i in range(12)],'predictions':[{'time':f'2026-11-13 00:{i*5:02d}:00','offsetMinutes':(i+1)*5,'predicted':round(7.25+i*0.04,2),'lower':round(6.8+i*0.02,2),'upper':round(7.7+i*0.06,2)} for i in range(12)],'disclaimer':'基于近期连续 CGM 序列的阻尼双指数平滑（Holt）趋势推算，仅作趋势参考，不构成临床诊断或调药依据。','dataRevision':1,'targetRevision':1,'algorithmVersion':'v1.1'}
+qa_sources=[{'citationId':'S1','docId':'1','chunkId':'101','title':'血糖基础概念','documentVersion':1,'sourceTitle':'NIDDK 中文摘录（隔离演示）','sourceVersion':'2026','score':0.92,'excerpt':'血糖通常指血液中的葡萄糖浓度，反映测量时刻的血糖水平。','sourceUrl':'https://example.org/basics'}]
 records=[{'id':str(i),'glucoseMmol':v,'measuredAt':f'2026-11-13 {h}','dataSource':'SMBG','ingestMethod':'MANUAL','isSmbg':True,'measureType':1,'measureTypeLabel':'空腹','riskFlag':'NONE','note':''} for i,v,h in [(1,7.1,'09:35:00'),(2,7.4,'08:15:00'),(3,6.8,'07:42:00'),(4,6.2,'06:50:00')]]
 scenario='filled'
 
@@ -32,6 +37,8 @@ def api(route):
     elif url.endswith('/patients'):data={'records':patients,'total':1}
     elif url.endswith('/alerts'):data={'records':alerts,'total':len(alerts)}
     elif '/handle' in url:data={}
+    elif re.search(r'/api/admin/qa/messages/[^/]+/sources$',url):data=qa_sources
+    elif url.endswith('/forecast'):data=forecast
     elif url.endswith('/agp'):data=agp
     elif url.endswith('/trend'):data=trend
     elif url.endswith('/daily'):data=[{'date':'2026-11-12','count':286,'avg':7.1,'min':4.2,'max':10.1,'coverage':99.3}]
@@ -76,13 +83,16 @@ fixtures={
 'home':('pages/home/index',{'dataMode':'DEMO','todayLabel':'11月13日 · 周五','overview':{'unreadAlerts':2},'sources':[{'key':'SMBG','label':'指尖血糖','latest':{'glucoseMmol':6.8,'measuredAt':'今天 07:42','measureTypeLabel':'空腹'},'todayCount':3},{'key':'CGM','label':'连续监测','latest':{'glucoseMmol':7.1,'measuredAt':'今天 09:35'},'todayCount':116}],'selectedSource':'SMBG','todayCount':119,'loading':False,'errorMsg':'','medicationLoading':False,'medicationError':'','medication':{'records':[{}],'taken':1,'pending':1,'skipped':0}},True),
 'record':('pages/glucose/record',{'types':[{'value':i+1,'label':t} for i,t in enumerate(['空腹','餐前','餐后2小时','睡前','随机','凌晨'])],'measureType':1,'glucose':'6.8','note':'晨起测量','successInfo':None,'fieldError':'','submitting':False,'useCustomTime':False},False),
 'records':('pages/glucose/list',{'loading':False,'errorMsg':'','records':records,'total':4,'dataSource':'','date':'','hasMore':False,'loadingMore':False},True),
-'analysis':('pages/analysis/index',{'dataSource':'CGM','days':14,'loading':False,'errorMsg':'','summary':summary,'statusTag':['tag-success','达到展示门槛'],'reasons':[],'trend':trend,'daily':[],'adequacyPct':99.3,'validHours':333.5,'showAgpDetails':False,'agp':agp},True),
-'qa':('pages/qa/index',{'isTab':True,'sessionId':'1','generating':False,'pendingRequest':False,'loading':False,'messages':[{'messageId':'1','isUser':True,'content':'血糖和葡萄糖有什么关系？'},{'messageId':'2','isUser':False,'content':'血糖通常指血液中的葡萄糖。\n\n葡萄糖是身体能量来源之一。记录中的血糖值，表示测量时血液中葡萄糖的浓度。','modeText':'有据回答','hasSources':True}],'visibleSources':None,'input':'','knowledgeHint':'','errorMsg':''},True),
+'analysis':('pages/analysis/index',{'dataSource':'CGM','days':14,'loading':False,'errorMsg':'','summary':summary,'statusTag':['tag-success','达到展示门槛'],'reasons':[],'trend':trend,'daily':[],'adequacyPct':99.3,'validHours':333.5,'showAgpDetails':False,'agp':agp,'forecast':forecast,'forecastLoading':False,'forecastError':'','forecastTrendText':'趋势上升','forecastRiskTag':['tag-success','预测在目标内']},True),
+'qa':('components/qa-panel/index',{'isTab':True,'sessionId':'1','generating':False,'canStop':False,'pendingRequest':False,'loading':False,'messages':[{'messageId':'1','isUser':True,'content':'血糖和葡萄糖有什么关系？'},{'messageId':'2','isUser':False,'content':'血糖通常指血液中的葡萄糖。\n\n葡萄糖是身体能量来源之一。记录中的血糖值，表示测量时血液中葡萄糖的浓度。','modeText':'有据回答','hasSources':True}],'visibleSources':None,'input':'','knowledgeHint':'','errorMsg':'','suggestions':[]},True),
 'my':('pages/my/index',{'profile':{'realName':'演示患者01','diabetesType':'健康记录管理','privacyAcceptedAt':'2026-11-13'},'dataMode':'DEMO','targets':{'cgmTargetLow':3.9,'cgmTargetHigh':10},'ruleTexts':['1','2','3'],'targetDetails':False,'editingProfile':False,'editingTargets':False,'saving':False,'loading':False,'errorMsg':''},True)
 }
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path=r'C:\Program Files\Google\Chrome\Application\chrome.exe',headless=True)
+    launch_opts={'headless':True}
+    if CHROME_BIN and Path(CHROME_BIN).exists():
+        launch_opts['executable_path']=CHROME_BIN
+    browser=p.chromium.launch(**launch_opts)
     page=browser.new_page(viewport={'width':1440,'height':1000})
     errors=[]
     page.on('pageerror',lambda e:errors.append(str(e)))

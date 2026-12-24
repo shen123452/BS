@@ -20,6 +20,14 @@ Page({
       .catch(e => this.setData({ loading: false, errorMsg: e.message }))
   },
 
+  onPullDownRefresh() {
+    return this.load().finally(() => {
+      if (typeof wx !== 'undefined' && typeof wx.stopPullDownRefresh === 'function') {
+        wx.stopPullDownRefresh()
+      }
+    })
+  },
+
   load() {
     const version = this._loadVersion = (this._loadVersion || 0) + 1
     this.setData({ loading: true, errorMsg: '' })
@@ -69,13 +77,16 @@ Page({
 
   saveTargets() {
     if (this.data.saving) return
-    const valid = (low, high) =>
-      low !== '' && high !== '' &&
-      Number.isFinite(Number(low)) && Number.isFinite(Number(high)) &&
-      Number(low) >= 0.5 && Number(high) <= 40 && Number(low) < Number(high)
+    const valid = (low, high) => {
+      const l = String(low).trim(), h = String(high).trim()
+      if (!l || !h) return false
+      if (!/^\d+(\.\d?)?$/.test(l) || !/^\d+(\.\d?)?$/.test(h)) return false
+      const nl = Number(l), nh = Number(h)
+      return Number.isFinite(nl) && Number.isFinite(nh) && nl >= 0.5 && nh <= 40 && nl < nh
+    }
     const f = this.data.targetForm
     if (!valid(f.low, f.high) || this.data.targetRows.some(r => r.enabled && !valid(r.low, r.high))) {
-      this.setData({ targetError: '目标须满足 0.5 ≤ 下限 < 上限 ≤ 40 mmol/L。' })
+      this.setData({ targetError: '目标须满足 0.5 ≤ 下限 < 上限 ≤ 40 mmol/L，且最多保留一位小数。' })
       return
     }
     this.setData({ saving: true, targetError: '' })
@@ -90,7 +101,7 @@ Page({
       wx.showToast({ title: '目标已更新', icon: 'success' })
       return this.load()
     }).catch(e => {
-      this.setData({ targetError: e.message + '。输入已保留；如提示版本冲突，请下拉或重新进入核对。' })
+      this.setData({ targetError: e.message + '。输入已保留；如提示版本冲突，请下拉刷新核对。' })
     }).finally(() => {
       this.setData({ saving: false })
     })

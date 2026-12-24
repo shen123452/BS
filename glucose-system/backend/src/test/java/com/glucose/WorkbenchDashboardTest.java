@@ -41,13 +41,17 @@ class WorkbenchDashboardTest {
         }
     }
 
+    @SuppressWarnings("unchecked")
     @Test
-    void administratorOverviewCountsEnabledPatientsAndSystemActivity() {
+    void administratorOverviewCountsEnabledPatientsAndScopesActivityToEnabledPatients() {
         var users = mock(SysUserMapper.class);
         var profiles = mock(PatientProfileMapper.class);
         var records = mock(GlucoseRecordMapper.class);
         var alerts = mock(AlertRecordMapper.class);
-        when(users.selectCount(any())).thenReturn(3L);
+        var p1 = new SysUser(); p1.setId(801L);
+        var p2 = new SysUser(); p2.setId(802L);
+        var p3 = new SysUser(); p3.setId(803L);
+        when(users.selectList(any())).thenReturn(List.of(p1, p2, p3));
         when(records.selectCount(any())).thenReturn(84L);
         when(alerts.selectCount(any())).thenReturn(2L);
 
@@ -59,6 +63,12 @@ class WorkbenchDashboardTest {
         assertEquals(2, result.pendingAlerts());
         assertNotNull(result.updatedAt());
         verify(profiles, never()).selectList(any());
+        var recordQuery = org.mockito.ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(records).selectCount(recordQuery.capture());
+        assertTrue(recordQuery.getValue().getSqlSegment().contains("patient_id IN"));
+        var alertQuery = org.mockito.ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(alerts).selectCount(alertQuery.capture());
+        assertTrue(alertQuery.getValue().getSqlSegment().contains("patient_id IN"));
     }
 
     @SuppressWarnings("unchecked")

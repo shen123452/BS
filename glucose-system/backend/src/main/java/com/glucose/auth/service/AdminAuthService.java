@@ -14,6 +14,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 /**
  * 管理端账密登录:验证码 + 失败限制 + BCrypt;仅 DOCTOR/ADMIN 可用。
@@ -22,6 +23,8 @@ import java.time.LocalDateTime;
 @Service
 @RequiredArgsConstructor
 public class AdminAuthService {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final SysUserMapper sysUserMapper;
     private final CaptchaService captchaService;
@@ -36,14 +39,18 @@ public class AdminAuthService {
         if (!captchaService.verify(captchaId, captchaCode)) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "验证码错误或已过期");
         }
-        if (authStateService.isLoginLocked(username)) {
+        String normalizedUsername = AuthStateService.normalizeUsername(username);
+        if (normalizedUsername.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "用户名不能为空");
+        }
+        if (authStateService.isLoginLocked(normalizedUsername)) {
             throw new BusinessException(ErrorCode.RATE_LIMITED, "失败次数过多,请 10 分钟后再试");
         }
         SysUser user = sysUserMapper.selectOne(Wrappers.<SysUser>lambdaQuery()
-                .eq(SysUser::getUsername, username));
+                .eq(SysUser::getUsername, username.trim()));
         if (user == null || user.getPassword() == null
                 || !passwordEncoder.matches(password, user.getPassword())) {
-            authStateService.recordLoginFailure(username);
+            authStateService.recordLoginFailure(normalizedUsername);
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户名或密码错误");
         }
         if (!Codes.ROLE_DOCTOR.equals(user.getRole()) && !Codes.ROLE_ADMIN.equals(user.getRole())) {
@@ -52,8 +59,8 @@ public class AdminAuthService {
         if (user.getStatus() == null || user.getStatus() != 1) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "账号已停用");
         }
-        authStateService.clearLoginFailures(username);
-        user.setLastLoginAt(LocalDateTime.now());
+        authStateService.clearLoginFailures(normalizedUsername);
+        user.setLastLoginAt(LocalDateTime.now(ZONE));
         sysUserMapper.updateById(user);
         JwtService.TokenInfo token = jwtService.create(user.getId(), user.getRole(), user.getAuthVersion());
         log.info("admin login success, userId={}, role={}", user.getId(), user.getRole());

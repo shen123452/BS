@@ -1,8 +1,10 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { patientsApi, doctorsApi } from '../api'
 import { useAuthStore } from '../stores/auth'
+import { formatDateTime } from '../utils/format'
 
 const auth = useAuthStore()
 const loading = ref(false)
@@ -18,6 +20,19 @@ let detailVersion = 0
 const doctorsError = ref('')
 const toggling = ref('')
 const binding = reactive({ visible: false, row: null, doctorId: null, saving: false, error: '' })
+
+const formatTime = val => typeof formatDateTime === 'function' ? formatDateTime(val) : (val || '—')
+const genderText = value => ({ M: '男', F: '女', MALE: '男', FEMALE: '女' }[String(value || '').toUpperCase()] || value || '未填写')
+
+function bindingDoctorOptions() {
+  const active = doctors.value || []
+  const currentId = binding.row?.doctorId
+  if (!currentId || active.some(d => String(d.id) === String(currentId))) return active
+  return [
+    { id: currentId, username: binding.row?.doctorName || String(currentId), realName: `${binding.row?.doctorName || currentId}（已停用）`, disabled: true },
+    ...active
+  ]
+}
 
 async function load() {
   const version = ++loadVersion
@@ -115,7 +130,7 @@ onMounted(() => { load(); loadDoctors() })
       </el-table-column>
       <el-table-column label="数据性质" width="120">
         <template #default="{ row }">
-          <span class="status-tag" :class="row.dataMode === 'DEMO' ? 'st-demo' : 'st-info'">
+          <span class="status-tag" :class="row.dataMode === 'DEMO' ? 'st-demo' : 'st-muted'">
             {{ row.dataMode === 'DEMO' ? '演示数据' : (row.dataMode === 'REAL' ? '真实数据' : '性质未标注') }}
           </span>
         </template>
@@ -130,13 +145,18 @@ onMounted(() => { load(); loadDoctors() })
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="createdAt" label="注册时间" width="170" />
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="注册时间" width="170">
+        <template #default="{ row }"><span class="mono-num">{{ formatTime(row.createdAt) }}</span></template>
+      </el-table-column>
+      <el-table-column label="操作" width="250" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openDetail(row)">查看</el-button>
-          <el-button v-if="auth.isAdmin" link @click="handleBind(row)">绑定医生</el-button>
-          <el-button v-if="auth.isAdmin" link :type="row.status === 1 ? 'danger' : 'success'"
-                     :disabled="!!toggling" @click="handleToggle(row)">{{ row.status === 1 ? '停用' : '启用' }}</el-button>
+          <div class="table-actions">
+            <el-button link type="primary" @click="openDetail(row)">查看</el-button>
+            <router-link class="row-link" :to="{ path: '/glucose', query: { patientId: row.userId } }">血糖分析</router-link>
+            <el-button v-if="auth.isAdmin" link @click="handleBind(row)">绑定医生</el-button>
+            <el-button v-if="auth.isAdmin" link :type="row.status === 1 ? 'danger' : 'success'"
+                       :disabled="!!toggling" @click="handleToggle(row)">{{ row.status === 1 ? '停用' : '启用' }}</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -152,6 +172,10 @@ onMounted(() => { load(); loadDoctors() })
         <el-descriptions :column="1" border>
           <el-descriptions-item label="用户名">{{ drawer.data.username }}</el-descriptions-item>
           <el-descriptions-item label="姓名">{{ drawer.data.realName || '未填写' }}</el-descriptions-item>
+          <el-descriptions-item label="性别">{{ genderText(drawer.data.gender) }}</el-descriptions-item>
+          <el-descriptions-item label="出生日期">
+            <span class="mono-num">{{ drawer.data.birthDate || '未填写' }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="手机号">{{ drawer.data.phone || '未填写' }}</el-descriptions-item>
           <el-descriptions-item label="糖尿病类型">{{ drawer.data.diabetesType || '未填写' }}</el-descriptions-item>
           <el-descriptions-item label="CGM 目标范围">
@@ -163,19 +187,42 @@ onMounted(() => { load(); loadDoctors() })
             data {{ drawer.data.dataRevision }} / target {{ drawer.data.targetRevision }}
           </el-descriptions-item>
         </el-descriptions>
-        <p class="muted" style="font-size:13px">
-          血糖记录与指标请前往「血糖与分析」页面,按该患者查询。
-        </p>
+        <div class="drawer-quick-links">
+          <router-link :to="{ path: '/glucose', query: { patientId: drawer.data.userId } }" class="quick-chip" @click="drawer.visible = false">
+            前往血糖与分析 →
+          </router-link>
+          <router-link :to="{ path: '/alerts', query: { patientId: drawer.data.userId } }" class="quick-chip" @click="drawer.visible = false">
+            查看预警记录 →
+          </router-link>
+          <router-link :to="{ path: '/qa', query: { patientId: drawer.data.userId } }" class="quick-chip" @click="drawer.visible = false">
+            查看问答记录 →
+          </router-link>
+        </div>
       </template>
     </el-drawer>
     <el-dialog v-model="binding.visible" title="绑定医生" width="440px" :close-on-click-modal="!binding.saving" :show-close="!binding.saving">
       <p>为 {{ binding.row?.realName || binding.row?.username }} 选择医生，清空选择可解除绑定。</p>
       <div v-if="doctorsError" class="state-error">{{ doctorsError }}<el-button @click="loadDoctors">重试加载医生</el-button></div>
       <el-select :disabled="binding.saving || !!doctorsError" v-model="binding.doctorId" clearable filterable placeholder="选择医生或清空解绑" style="width:100%" aria-label="绑定医生">
-        <el-option v-for="doctor in doctors" :key="doctor.id" :value="doctor.id" :label="`${doctor.realName || doctor.username}（${doctor.username}）`" />
+        <el-option v-for="doctor in bindingDoctorOptions()" :key="doctor.id" :value="doctor.id" :disabled="!!doctor.disabled"
+                   :label="doctor.disabled ? doctor.realName : `${doctor.realName || doctor.username}（${doctor.username}）`" />
       </el-select>
       <div v-if="binding.error" class="state-error" role="alert">{{ binding.error }}</div>
       <template #footer><el-button :disabled="binding.saving" @click="binding.visible = false">取消</el-button><el-button type="primary" :loading="binding.saving" @click="saveBinding">保存绑定</el-button></template>
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.row-link { font-size: 13px; font-weight: 500; text-decoration: none; }
+.row-link:hover { text-decoration: underline; }
+.drawer-quick-links {
+  margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px;
+}
+.quick-chip {
+  display: inline-flex; align-items: center; padding: 7px 12px; border-radius: var(--radius-sm);
+  background: var(--color-primary-subtle); color: var(--color-primary-strong);
+  border: 1px solid #DBEAFE; font-size: 13px; font-weight: 500; text-decoration: none;
+}
+.quick-chip:hover { background: #DBEAFE; }
+</style>

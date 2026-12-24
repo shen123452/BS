@@ -15,6 +15,8 @@ import com.glucose.glucose.mapper.GlucoseRecordMapper;
 import com.glucose.patient.mapper.PatientProfileMapper;
 import com.glucose.patient.service.PatientAccessService;
 import com.glucose.security.LoginUser;
+import com.glucose.system.entity.SysUser;
+import com.glucose.system.mapper.SysUserMapper;
 import com.glucose.system.service.AuditService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.*;
@@ -37,7 +39,7 @@ class AlertConsistencyTest {
     private final List<AlertRecord> saved = new ArrayList<>();
     private final LocalDateTime now = LocalDateTime.now().withNano(0);
     @BeforeAll static void metadata() {
-        for (Class<?> entity : List.of(GlucoseRecord.class, AlertRecord.class, AlertRule.class)) {
+        for (Class<?> entity : List.of(GlucoseRecord.class, AlertRecord.class, AlertRule.class, SysUser.class)) {
             var helper = new MapperBuilderAssistant(new MybatisConfiguration(), "alerts");
             helper.setCurrentNamespace("test." + entity.getSimpleName());
             TableInfoHelper.initTableInfo(helper, entity);
@@ -110,17 +112,37 @@ class AlertConsistencyTest {
         var order = inOrder(events); order.verify(events).insert(any(AlertRecord.class)); order.verify(events).selectList(any()); order.verify(events).update(isNull(), any()); order.verify(events).insert(any(AlertRecord.class));
         assertEquals("INVALIDATED", old.getEventStatus()); assertNull(old.getActiveKey());
     }
-    @Test void handlingUsesVersionConditionIncrementsVersionAndRejectsLostRace() {
+    @Test void handlingUsesVersionConditionIncrementsVersionAndNoticeVersionAndBlocksOverwrite() {
         compute(false, p(2, "2.5")); AlertRecord event = saved.get(0);
         when(events.selectById(1L)).thenReturn(event);
+        SysUserMapper users = mock(SysUserMapper.class);
+        SysUser doc = new SysUser(); doc.setId(101L); doc.setUsername("doctor"); doc.setRealName("张医生");
+        when(users.selectList(any())).thenReturn(List.of(doc));
         var user = new LoginUser(101L, "doctor", "DOCTOR", "REAL", 0L, "test");
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(user, "test", List.of()));
-        var controller = new AlertController(events, mock(PatientAccessService.class), audit, profiles);
-        controller.handle(1, Map.of("version", "1", "handleNote", "handled"));
+        var controller = new AlertController(events, mock(PatientAccessService.class), audit, profiles, users);
+        var vo = controller.handle(1, Map.of("version", "1", "handleNote", "handled")).getData();
         assertEquals(2L, event.getVersion());
+        assertEquals(2L, event.getNoticeVersion());
+        assertEquals("张医生", vo.handlerName());
+        // 已处理事件不可二次覆写，无论版本号是否匹配均返回 VERSION_CONFLICT
         assertEquals(ErrorCode.VERSION_CONFLICT, assertThrows(BusinessException.class, () -> controller.handle(1, Map.of("version", 1))).getErrorCode());
-        when(events.update(isNull(), any())).thenReturn(0);
-        assertEquals(ErrorCode.VERSION_CONFLICT, assertThrows(BusinessException.class, () -> controller.handle(1, Map.of("version", 2))).getErrorCode());
+        assertEquals(ErrorCode.VERSION_CONFLICT, assertThrows(BusinessException.class, () -> controller.handle(1, Map.of("version", 2, "handleNote", "overwrite"))).getErrorCode());
         verify(audit, times(1)).record(eq(101L), eq("alert.handle"), anyString(), anyString(), anyString(), any());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void alertListSortsPendingFirstAndExcludesInvalidatedByDefault() {
+        SysUserMapper users = mock(SysUserMapper.class);
+        var controller = new AlertController(events, mock(PatientAccessService.class), audit, profiles, users);
+        var admin = new LoginUser(1L, "admin", "ADMIN", "REAL", 0L, "test");
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(admin, "test", List.of()));
+        when(events.selectPage(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        controller.adminList(null, null, null, null, null, null, 1, 20);
+        var captor = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.Wrapper.class);
+        verify(events).selectPage(any(), captor.capture());
+        String sql = captor.getValue().getSqlSegment();
+        assertTrue(sql.contains("CASE WHEN handle_status = 'PENDING' THEN 0 ELSE 1 END"), "must sort PENDING before HANDLED: " + sql);
+        assertTrue(sql.contains("event_status <>"), "must exclude INVALIDATED by default: " + sql);
     }
 }

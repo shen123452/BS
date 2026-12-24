@@ -37,14 +37,37 @@ public class LlmService {
     }
 
     public String chat(String systemPrompt, String userPrompt) {
-        return externalCalls.execute(() -> doChat(systemPrompt, userPrompt));
+        return chat(systemPrompt, List.of(), userPrompt);
+    }
+
+    public String chat(String systemPrompt, List<Map<String, String>> history, String userPrompt) {
+        return externalCalls.execute(() -> doChat(systemPrompt, history, userPrompt));
     }
 
     public String chatStream(String systemPrompt, String userPrompt, Consumer<String> onDelta) {
-        return externalCalls.execute(() -> doChatStream(systemPrompt, userPrompt, onDelta));
+        return chatStream(systemPrompt, List.of(), userPrompt, onDelta);
     }
 
-    private String doChat(String systemPrompt, String userPrompt) {
+    public String chatStream(String systemPrompt, List<Map<String, String>> history,
+                             String userPrompt, Consumer<String> onDelta) {
+        return externalCalls.execute(() -> doChatStream(systemPrompt, history, userPrompt, onDelta));
+    }
+
+    private List<Map<String, String>> buildMessages(String systemPrompt, List<Map<String, String>> history, String userPrompt) {
+        List<Map<String, String>> messages = new java.util.ArrayList<>();
+        messages.add(Map.of("role", "system", "content", systemPrompt));
+        if (history != null) {
+            for (Map<String, String> item : history) {
+                if (item != null && item.get("role") != null && item.get("content") != null) {
+                    messages.add(Map.of("role", item.get("role"), "content", item.get("content")));
+                }
+            }
+        }
+        messages.add(Map.of("role", "user", "content", userPrompt));
+        return messages;
+    }
+
+    private String doChat(String systemPrompt, List<Map<String, String>> history, String userPrompt) {
         if (!available()) {
             throw new BusinessException(ErrorCode.UPSTREAM_UNAVAILABLE, "大模型服务未配置");
         }
@@ -55,9 +78,7 @@ public class LlmService {
                             "model", props.getLlm().getModel(),
                             "temperature", 0.3,
                             "max_tokens", 800,
-                            "messages", List.of(
-                                    Map.of("role", "system", "content", systemPrompt),
-                                    Map.of("role", "user", "content", userPrompt))));
+                            "messages", buildMessages(systemPrompt, history, userPrompt)));
             if (resp == null || resp.get("choices") == null) {
                 throw new BusinessException(ErrorCode.UPSTREAM_UNAVAILABLE, "模型响应异常");
             }
@@ -81,7 +102,8 @@ public class LlmService {
         }
     }
 
-    private String doChatStream(String systemPrompt, String userPrompt, Consumer<String> onDelta) {
+    private String doChatStream(String systemPrompt, List<Map<String, String>> history,
+                                String userPrompt, Consumer<String> onDelta) {
         if (!available()) {
             throw new BusinessException(ErrorCode.UPSTREAM_UNAVAILABLE, "大模型服务未配置");
         }
@@ -93,9 +115,7 @@ public class LlmService {
                             "temperature", 0.3,
                             "max_tokens", 800,
                             "stream", true,
-                            "messages", List.of(
-                                    Map.of("role", "system", "content", systemPrompt),
-                                    Map.of("role", "user", "content", userPrompt))),
+                            "messages", buildMessages(systemPrompt, history, userPrompt)),
                     line -> parseStreamLine(line, full, onDelta));
             String content = full.toString();
             if (content.isBlank()) {

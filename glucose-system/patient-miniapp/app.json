@@ -20,12 +20,6 @@
       ]
     },
     {
-      "root": "subpackages/analysis",
-      "pages": [
-        "pages/trend"
-      ]
-    },
-    {
       "root": "subpackages/import",
       "pages": [
         "pages/preview"

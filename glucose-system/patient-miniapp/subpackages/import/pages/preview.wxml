@@ -20,8 +20,7 @@
       </label></checkbox-group>
     </view>
 
-    <button class="btn-primary" loading="{{uploading}}" disabled="{{uploading || busyId}}" bindtap="chooseAndUpload">{{uploading ? '预检中…' : '选择文件并上传预检'}}</button>
-
+    <button class="btn-primary" loading="{{uploading}}" disabled="{{uploading || confirming || revokingId}}" bindtap="chooseAndUpload">{{uploading ? '预检中…' : '选择文件并上传预检'}}</button>
   </block>
 
   <block wx:if="{{step === 3 && preview}}">
@@ -37,32 +36,57 @@
 
       <block wx:if="{{preview.errors.length > 0}}">
         <view class="error-heading">前 {{preview.errors.length}} 条问题</view>
-        <view wx:for="{{preview.errors}}" wx:key="line" class="form-error">第 {{item.line}} 行 {{item.field}}：{{item.reason}}</view>
+        <view wx:for="{{preview.errors}}" wx:key="index" class="form-error">第 {{item.line}} 行 {{item.field}}：{{item.reason}}</view>
       </block>
 
       <view wx:if="{{preview.errorRows > 0 || preview.conflictRows > 0}}" class="blocked-note">存在错误或冲突，请修正文件后重新预检；确认已禁用。</view>
 
       <view class="row gap preview-actions">
-        <button class="btn-plain flex1" disabled="{{busyId}}" bindtap="backToUpload">重新预检</button>
-        <button class="btn-primary flex1" loading="{{busyId}}" disabled="{{busyId || preview.errorRows > 0 || preview.conflictRows > 0 || preview.status !== 'READY'}}" data-batch="{{preview}}" bindtap="confirmBatch">确认导入</button>
+        <button class="btn-plain flex1" disabled="{{confirming || revokingId}}" bindtap="backToUpload">重新预检</button>
+        <button class="btn-primary flex1" loading="{{confirming}}" disabled="{{confirming || revokingId || preview.errorRows > 0 || preview.conflictRows > 0 || preview.status !== 'READY'}}" data-batch="{{preview}}" bindtap="confirmBatch">确认导入</button>
       </view>
     </view>
   </block>
 
   <view wx:if="{{errorMsg}}" class="form-error mt">{{errorMsg}}</view>
   <view wx:if="{{feedback}}" class="success-feedback mt">{{feedback}}</view>
+
   <view class="step-block history-block">
-    <view class="step-heading"><text class="step-title">历史批次</text></view>
+    <view class="step-heading"><text class="step-title">历史批次</text><text class="step-batch">点击可看详情</text></view>
     <view wx:if="{{batchesLoading}}" class="muted">正在加载批次…</view>
     <view wx:elif="{{batchesError}}"><view class="form-error">{{batchesError}}</view><button class="btn-plain mt" bindtap="loadBatches">重新加载批次</button></view>
     <view wx:elif="{{!batches.length}}" class="muted">还没有导入批次</view>
-    <view wx:for="{{batches}}" wx:key="id" class="batch-row">
+    <view wx:for="{{batches}}" wx:key="id" class="batch-row" data-id="{{item.id}}" bindtap="viewBatchDetail">
       <view class="batch-main">
         <view class="batch-title">批次 {{item.id}}</view>
         <view class="batch-meta">{{item.insertedRows}} 条新增 · {{item.createdAt}}</view>
       </view>
       <view class="tag {{item.statusClass}}">{{item.statusText}}</view>
-      <button wx:if="{{item.revocable}}" class="text-button batch-revoke" disabled="{{busyId}}" loading="{{busyId === item.id}}" data-id="{{item.id}}" bindtap="revokeBatch">撤销本批数据</button>
+      <button wx:if="{{item.revocable}}" class="text-button batch-revoke" disabled="{{confirming || revokingId || uploading}}" loading="{{revokingId === item.id}}" data-id="{{item.id}}" catchtap="revokeBatch">撤销本批数据</button>
+    </view>
+  </view>
+
+  <view wx:if="{{detailBatch}}" class="detail-backdrop" bindtap="closeDetail">
+    <view class="detail-sheet" catchtap="stopTap">
+      <view class="detail-header">
+        <view class="detail-title">批次 {{detailBatch.id}} 详情</view>
+        <button class="text-button detail-close" bindtap="closeDetail">关闭</button>
+      </view>
+      <scroll-view scroll-y class="detail-scroll">
+        <view wx:if="{{detailLoading}}" class="muted">正在加载批次详情…</view>
+        <view wx:elif="{{detailError}}" class="form-error">{{detailError}}</view>
+        <block wx:else>
+          <view class="spec-row"><text class="spec-key">当前状态</text><text class="tag {{detailBatch.statusClass}}">{{detailBatch.statusText}}</text></view>
+          <view class="spec-row"><text class="spec-key">数据统计</text><text class="spec-value mono-num">总 {{detailBatch.totalRows}} / 有效 {{detailBatch.validRows}} / 新增 {{detailBatch.insertedRows}}</text></view>
+          <view class="spec-row"><text class="spec-key">重复 / 冲突 / 错误</text><text class="spec-value mono-num">{{detailBatch.duplicateRows}} / {{detailBatch.conflictRows}} / {{detailBatch.errorRows}}</text></view>
+          <view wx:if="{{detailBatch.startAt || detailBatch.endAt}}" class="spec-row"><text class="spec-key">数据起止</text><text class="spec-value mono-num">{{detailBatch.startAt || '—'}} 至 {{detailBatch.endAt || '—'}}</text></view>
+          <view class="spec-row"><text class="spec-key">创建时间</text><text class="spec-value mono-num">{{detailBatch.createdAt}}</text></view>
+          <block wx:if="{{detailBatch.errors && detailBatch.errors.length}}">
+            <view class="error-heading">问题明细（前 {{detailBatch.errors.length}} 条）</view>
+            <view wx:for="{{detailBatch.errors}}" wx:key="index" class="form-error">第 {{item.line}} 行 {{item.field}}：{{item.reason}}</view>
+          </block>
+        </block>
+      </scroll-view>
     </view>
   </view>
 </view>

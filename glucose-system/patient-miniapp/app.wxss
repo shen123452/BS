@@ -152,7 +152,7 @@ button.row.btn-primary, button.row.btn-plain,
 .record-toolbar > button.btn-primary, .record-toolbar > button.btn-plain { width: auto; }
 button.btn-primary[disabled] { background: var(--color-primary); color: #FFFFFF; opacity: .4; }
 button.btn-plain[disabled] { color: var(--color-ink-faint); border-color: var(--color-border); }
-button.text-button { width: auto; }
+button.text-button { width: auto; margin-left: 0; margin-right: 0; }
 .chip { min-height: 88rpx; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; }
 
 /* 记录流/账本风格列表 */

@@ -2,11 +2,11 @@
   <view class="records-header">
     <view class="record-toolbar">
       <button class="btn-primary flex1 action-btn" bindtap="goRecord">
-        <image class="btn-icon" src="/assets/icons/home-plus.svg" mode="aspectFit" aria-hidden="true" />
+        <image class="btn-icon" src="/assets/icons/home-plus.png" mode="aspectFit" aria-hidden="true" />
         <text>记录血糖</text>
       </button>
       <button class="btn-plain flex1 action-btn secondary-btn" bindtap="goImport">
-        <image class="btn-icon" src="/assets/icons/home-upload.svg" mode="aspectFit" aria-hidden="true" />
+        <image class="btn-icon" src="/assets/icons/home-upload.png" mode="aspectFit" aria-hidden="true" />
         <text>导入数据</text>
       </button>
     </view>
@@ -17,10 +17,17 @@
       <view class="source-tab {{dataSource === 'CGM' ? 'source-tab-active' : ''}}" data-source="CGM" bindtap="setSource" role="button">连续监测</view>
     </view>
 
+    <scroll-view wx:if="{{dataSource !== 'CGM'}}" scroll-x class="type-filter-scroll" enable-flex>
+      <view class="type-filter-row">
+        <view class="type-pill {{measureType === null ? 'type-pill-active' : ''}}" data-type="" bindtap="setMeasureType" role="button">全部类型</view>
+        <view wx:for="{{measureTypes}}" wx:key="value" class="type-pill {{measureType === item.value ? 'type-pill-active' : ''}}" data-type="{{item.value}}" bindtap="setMeasureType" role="button">{{item.label}}</view>
+      </view>
+    </scroll-view>
+
     <view class="filter-meta">
       <picker mode="date" value="{{date}}" bindchange="onDateChange">
         <view class="date-pill {{date ? 'date-pill-active' : ''}}">
-          <image class="date-icon" src="/assets/icons/calendar-mini.svg" mode="aspectFit" aria-hidden="true" />
+          <image class="date-icon" src="/assets/icons/calendar-mini.png" mode="aspectFit" aria-hidden="true" />
           <text>{{date || '全部日期'}}</text>
         </view>
       </picker>
@@ -39,11 +46,11 @@
 
     <view wx:if="{{!loading && !errorMsg && records.length === 0}}" class="empty-state">
       <view class="empty-badge">
-        <image class="empty-icon" src="/assets/icons/record-empty.svg" mode="aspectFit" aria-hidden="true" />
+        <image class="empty-icon" src="/assets/icons/record-empty.png" mode="aspectFit" aria-hidden="true" />
       </view>
       <view class="empty-title">{{emptyTitle}}</view>
       <view class="empty-tip">{{emptyTip}}</view>
-      <button wx:if="{{date || dataSource}}" class="btn-plain empty-cta" bindtap="clearFilters">清除筛选条件</button>
+      <button wx:if="{{date || dataSource || measureType !== null}}" class="btn-plain empty-cta" bindtap="clearFilters">清除筛选条件</button>
       <button wx:else class="btn-plain empty-cta" bindtap="goRecord">去记录第一条血糖</button>
     </view>
 
@@ -79,5 +86,35 @@
 
     <button wx:if="{{hasMore && !loading}}" class="btn-plain mt load-more" disabled="{{loadingMore}}" bindtap="loadMore">{{loadingMore ? '正在加载…' : '加载更多记录'}}</button>
     <view wx:if="{{!hasMore && records.length && !loading}}" class="page-footnote">已显示全部 {{total}} 条记录</view>
+  </view>
+
+  <view wx:if="{{editing}}" class="edit-backdrop" bindtap="closeEdit">
+    <view class="edit-sheet" catchtap="stopTap">
+      <view class="edit-header">
+        <view class="edit-title">修改血糖记录</view>
+        <button class="text-button edit-close" disabled="{{editing.saving}}" bindtap="closeEdit">取消</button>
+      </view>
+      <view class="edit-time mono-num">测量时间：{{editing.measuredAt}}</view>
+
+      <view class="form-item">
+        <text class="form-label">血糖值（mmol/L，最多一位小数）</text>
+        <input class="form-input mono-num" type="digit" value="{{editing.glucose}}" maxlength="5" placeholder="0.5 – 40.0" data-field="glucose" bindinput="onEditInput" />
+      </view>
+
+      <view class="form-item">
+        <text class="form-label">测量类型</text>
+        <view class="edit-type-grid">
+          <view wx:for="{{measureTypes}}" wx:key="value" class="edit-type-chip {{editing.measureType === item.value ? 'edit-type-chip-active' : ''}}" data-value="{{item.value}}" bindtap="onEditPickType">{{item.label}}</view>
+        </view>
+      </view>
+
+      <view class="form-item">
+        <text class="form-label">备注（选填）</text>
+        <input class="form-input" value="{{editing.note}}" maxlength="50" placeholder="可记录饮食、运动等情况" data-field="note" bindinput="onEditInput" />
+      </view>
+
+      <view wx:if="{{editing.error}}" class="form-error edit-error">{{editing.error}}</view>
+      <button class="btn-primary" loading="{{editing.saving}}" disabled="{{editing.saving}}" bindtap="saveEdit">保存修改</button>
+    </view>
   </view>
 </view>

@@ -215,6 +215,11 @@ page {
   white-space: nowrap;
 }
 
+.doctor-bound {
+  color: #047857;
+  font-weight: 600;
+}
+
 .menu-chevron {
   width: 30rpx;
   height: 30rpx;

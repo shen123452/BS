@@ -51,10 +51,13 @@ public final class GlucoseStatistics {
                                     List<TargetRule> smbgRules,
                                     long dataRevision, long targetRevision) {
         List<String> reasons = new ArrayList<>();
+        boolean isCgm = Codes.SOURCE_CGM.equals(dataSource);
+        BigDecimal effectiveLow = isCgm ? cgmLow : null;
+        BigDecimal effectiveHigh = isCgm ? cgmHigh : null;
         if (points.isEmpty()) {
             return new Summary(dataSource, dataKind, startDate, endDate, 0,
                     null, null, null, null, null, null, null,
-                    cgmLow, cgmHigh, null, null, null, null, null, null, null,
+                    effectiveLow, effectiveHigh, null, null, null, null, null, null, null,
                     null, null, null, null, Codes.METRIC_NO_DATA,
                     List.of(Codes.REASON_INSUFFICIENT_SAMPLES), dataRevision, targetRevision,
                     Codes.ALGORITHM_VERSION);
@@ -92,7 +95,6 @@ public final class GlucoseStatistics {
             reasons.add(Codes.REASON_INSUFFICIENT_SAMPLES);
         }
 
-        boolean isCgm = Codes.SOURCE_CGM.equals(dataSource);
         Double tir = null;
         Double tar = null;
         Double tbr = null;
@@ -110,13 +112,13 @@ public final class GlucoseStatistics {
             metricStatus = Codes.METRIC_DESCRIPTIVE_ONLY;
             long fullDays = ChronoUnit.DAYS.between(startDate, endDate);
             expected = (int) Math.max(0, fullDays * 288);
-            // 有效去重槽位(5 分钟网格)
+            // 有效去重槽位(严格对齐 5 分钟网格，避免高频采样导致覆盖率超 100%)
             Set<LocalDateTime> slots = new HashSet<>();
             for (Point p : points) {
-                slots.add(p.time().withSecond(0));
+                slots.add(fiveMinSlot(p.time()));
             }
             validMinutes = slots.size() * 5L;
-            adequacy = expected > 0 ? (double) slots.size() / expected : null;
+            adequacy = expected > 0 ? Math.min(1.0, (double) slots.size() / expected) : null;
             if (fullDays < 14) {
                 reasons.add(Codes.REASON_SHORT_WINDOW);
             }
@@ -182,11 +184,15 @@ public final class GlucoseStatistics {
         return new Summary(dataSource, dataKind, startDate, endDate, n,
                 eligible, unconfigured, inTarget, inRangeRate,
                 expected, adequacy, validMinutes,
-                cgmLow, cgmHigh,
+                effectiveLow, effectiveHigh,
                 round2(mean), round2(min), minAt, round2(max), maxAt,
                 sd == null ? null : round2(sd), cv == null ? null : round2(cv),
                 tir, tar, tbr, gmi, metricStatus, reasons,
                 dataRevision, targetRevision, Codes.ALGORITHM_VERSION);
+    }
+
+    private static LocalDateTime fiveMinSlot(LocalDateTime time) {
+        return time.withMinute((time.getMinute() / 5) * 5).withSecond(0).withNano(0);
     }
 
     private static double pct(long part, long total) {
@@ -227,13 +233,14 @@ public final class GlucoseStatistics {
                             p.value().doubleValue(), dataSource, dataKind))
                     .toList();
         } else {
-            display = downsamplePreserveExtremes(points, maxPoints);
+            display = downsamplePreserveExtremes(points, maxPoints, dataSource, dataKind);
         }
         return new Trend(display, points.size(), display.size(), gaps, dataSource, dataKind);
     }
 
     /** 保极值分桶:每桶取最大值点与最小值点(按时间先后输出),不改变总量统计。 */
-    private static List<TrendPoint> downsamplePreserveExtremes(List<Point> points, int maxPoints) {
+    private static List<TrendPoint> downsamplePreserveExtremes(List<Point> points, int maxPoints,
+                                                               String dataSource, String dataKind) {
         int bucketCount = Math.max(1, maxPoints / 2);
         int bucketSize = (int) Math.ceil((double) points.size() / bucketCount);
         List<TrendPoint> out = new ArrayList<>(maxPoints);
@@ -252,17 +259,17 @@ public final class GlucoseStatistics {
             }
             Point first = min.time().isBefore(max.time()) ? min : max;
             Point second = first == min ? max : min;
-            out.add(toTrendPoint(first));
+            out.add(toTrendPoint(first, dataSource, dataKind));
             if (second != first) {
-                out.add(toTrendPoint(second));
+                out.add(toTrendPoint(second, dataSource, dataKind));
             }
         }
         return out;
     }
 
-    private static TrendPoint toTrendPoint(Point p) {
+    private static TrendPoint toTrendPoint(Point p, String dataSource, String dataKind) {
         return new TrendPoint(p.time().format(com.glucose.config.JacksonConfig.DATETIME),
-                p.value().doubleValue(), "", "");
+                p.value().doubleValue(), dataSource, dataKind);
     }
 
     /* ================= 每日统计 ================= */
@@ -291,9 +298,9 @@ public final class GlucoseStatistics {
                 sum += p.value().doubleValue();
                 min = Math.min(min, p.value().doubleValue());
                 max = Math.max(max, p.value().doubleValue());
-                slots.add(p.time().withSecond(0));
+                slots.add(fiveMinSlot(p.time()));
             }
-            Double coverage = Codes.SOURCE_CGM.equals(dataSource) ? slots.size() / 288.0 * 100 : null;
+            Double coverage = Codes.SOURCE_CGM.equals(dataSource) ? Math.min(100.0, slots.size() / 288.0 * 100) : null;
             out.add(new DailyStat(d.toString(), day.size(), round2(sum / day.size()),
                     round2(min), round2(max), coverage == null ? null : round2(coverage)));
         }

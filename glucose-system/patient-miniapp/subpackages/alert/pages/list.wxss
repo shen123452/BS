@@ -7,8 +7,11 @@
 .alert-time { font-size: 24rpx; color: var(--color-ink-muted); }
 .alert-message { margin-top: 8rpx; font-size: 28rpx; line-height: 1.6; }
 .alert-meta { margin-top: 4rpx; font-size: 24rpx; line-height: 1.6; color: var(--color-ink-muted); }
+.alert-handled { color: #047857; font-weight: 500; }
 .alert-tags { display: flex; flex-wrap: wrap; gap: 8rpx; margin-top: 10rpx; }
-.read-button { margin-top: 14rpx; min-height: 88rpx; width: auto; padding: 0 22rpx; font-size: 24rpx; }
+.alert-actions { display: flex; align-items: center; gap: 16rpx; margin-top: 14rpx; flex-wrap: wrap; }
+.read-button { margin-top: 0; min-height: 76rpx; width: auto; padding: 0 22rpx; font-size: 24rpx; }
+.ask-button { min-height: 76rpx; font-size: 24rpx; padding: 0 12rpx; }
 .severe-note { margin-top: 12rpx; padding: 12rpx 16rpx; background: var(--color-danger-subtle); border-radius: 6rpx; color: var(--color-danger); font-size: 24rpx; line-height: 1.6; }
 .empty-state { background: var(--color-surface); border: 1rpx solid var(--color-border); border-radius: 24rpx; padding: 56rpx 24rpx; text-align: center; }
 .empty-title { font-size: 28rpx; font-weight: 600; margin-bottom: 8rpx; }

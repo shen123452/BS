@@ -1,6 +1,18 @@
 const api = require('../../../api/index')
 const { ensureSession } = require('../../../utils/session')
 
+function openChatUrl(url) {
+  const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : []
+  const depth = pages ? pages.length : 0
+  const prev = depth >= 2 ? pages[depth - 2] : null
+  // 防止 sessions <-> chat 循环压栈突破 10 层限制
+  if (depth >= 8 || (prev && prev.route === 'subpackages/qa/pages/chat')) {
+    wx.redirectTo({ url, fail: () => wx.navigateTo({ url }) })
+    return
+  }
+  wx.navigateTo({ url, fail: () => wx.redirectTo({ url }) })
+}
+
 Page({
   data: {
     sessions: [],
@@ -20,11 +32,11 @@ Page({
   },
 
   createAndEnter() {
-    wx.navigateTo({ url: '/subpackages/qa/pages/chat' })
+    openChatUrl('/subpackages/qa/pages/chat')
   },
 
   enter(e) {
-    wx.navigateTo({ url: '/subpackages/qa/pages/chat?sessionId=' + e.currentTarget.dataset.id })
+    openChatUrl('/subpackages/qa/pages/chat?sessionId=' + e.currentTarget.dataset.id)
   },
 
   removeSession(e) {
@@ -38,8 +50,14 @@ Page({
       confirmColor: '#B44D4D',
       success: res => {
         if (!res.confirm) { this.setData({ deletingId: '' }); return }
-        api.deleteSession(item.sessionId).then(() => this.load())
-          .catch(err => this.setData({ errorMsg: err.message })).finally(() => this.setData({ deletingId: '' }))
+        api.deleteSession(item.sessionId).then(() => {
+          const app = typeof getApp === 'function' ? getApp() : null
+          if (app && app.globalData) {
+            app.globalData.deletedQaSessionIds = app.globalData.deletedQaSessionIds || {}
+            app.globalData.deletedQaSessionIds[String(item.sessionId)] = true
+          }
+          return this.load()
+        }).catch(err => this.setData({ errorMsg: err.message })).finally(() => this.setData({ deletingId: '' }))
       }, fail: () => this.setData({ deletingId: '' })
     })
   }

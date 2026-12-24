@@ -53,6 +53,35 @@ class ExternalCallTest {
             assertEquals("released", calls.execute(() -> "released"));
         } finally { release.countDown(); pool.shutdownNow(); }
     }
+    @Test void streamDeadlineStopsStalledSseAfterHeaders() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            try {
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n".getBytes());
+                exchange.getResponseBody().flush();
+                Thread.sleep(1500);
+            } catch (Exception ignored) { } finally { exchange.close(); }
+        });
+        server.start();
+        try {
+            var props = new AppProperties();
+            props.getLlm().setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            props.getLlm().setApiKey("test");
+            props.getLlm().setModel("test");
+            props.getLlm().setReadTimeoutMs(200);
+            var calls = new ExternalCalls(props);
+            long start = System.nanoTime();
+            try (var ignored = CallBudget.start(Duration.ofMillis(200))) {
+                assertThrows(BusinessException.class, () -> calls.postStream(
+                        props.getLlm().getBaseUrl(), "/chat/completions", "test", 200, 200,
+                        java.util.Map.of("stream", true), line -> {}));
+            }
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 1000);
+        } finally { server.stop(0); }
+    }
+
     @Test void sequentialCallsShareDeadlineAndThreadBudgetIsCleaned() throws Exception {
         try (var ignored = CallBudget.start(Duration.ofMillis(30))) {
             assertTrue(CallBudget.timeout(8000) <= 30); Thread.sleep(45);

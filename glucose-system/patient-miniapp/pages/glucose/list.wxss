@@ -79,6 +79,36 @@ page {
   box-shadow: 0 2rpx 10rpx rgba(15, 23, 42, 0.07);
 }
 
+.type-filter-scroll {
+  width: 100%;
+  margin-top: 16rpx;
+  white-space: nowrap;
+}
+
+.type-filter-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10rpx;
+}
+
+.type-pill {
+  padding: 8rpx 20rpx;
+  border-radius: 9999rpx;
+  font-size: 23rpx;
+  font-weight: 500;
+  color: #475569;
+  background: #F8FAFC;
+  border: 1rpx solid #E2E8F0;
+  flex-shrink: 0;
+}
+
+.type-pill-active {
+  color: #1D4ED8;
+  background: #EFF6FF;
+  border-color: #93C5FD;
+  font-weight: 600;
+}
+
 /* 日期与条数栏 */
 .filter-meta {
   display: flex;
@@ -351,4 +381,78 @@ page {
 
 .load-more {
   margin-top: 24rpx;
+}
+
+/* 记录编辑半屏弹窗 */
+.edit-backdrop {
+  position: fixed;
+  left: 0; right: 0; top: 0; bottom: 0;
+  z-index: 99;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: flex-end;
+}
+
+.edit-sheet {
+  width: 100%;
+  background: #FFFFFF;
+  border-radius: 36rpx 36rpx 0 0;
+  padding: 28rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  box-shadow: 0 -12rpx 36rpx rgba(15, 23, 42, 0.14);
+}
+
+.edit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8rpx;
+}
+
+.edit-title {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.edit-close {
+  min-height: 60rpx;
+  padding: 0 18rpx;
+  color: #64748B;
+}
+
+.edit-time {
+  font-size: 24rpx;
+  color: #64748B;
+  margin-bottom: 22rpx;
+}
+
+.edit-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12rpx;
+}
+
+.edit-type-chip {
+  min-height: 76rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14rpx;
+  background: #F8FAFC;
+  border: 1rpx solid #E2E8F0;
+  font-size: 24rpx;
+  color: #475569;
+  font-weight: 500;
+}
+
+.edit-type-chip-active {
+  background: #EFF6FF;
+  border-color: #2563EB;
+  color: #1D4ED8;
+  font-weight: 700;
+}
+
+.edit-error {
+  margin-bottom: 18rpx;
 }

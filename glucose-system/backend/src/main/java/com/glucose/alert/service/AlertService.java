@@ -14,15 +14,18 @@ import com.glucose.system.service.AuditService;
 import com.glucose.patient.mapper.PatientProfileMapper;
 import com.glucose.common.api.ErrorCode;
 import com.glucose.common.exception.BusinessException;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
@@ -30,14 +33,15 @@ import java.util.*;
  * - 规则:LOW g<3.9(其中 g<3.0 严重);HIGH g>13.9(其中 g>16.7 严重);严重优先。
  * - 合并键:患者+来源+数据性质+方向;相邻异常点间隔 ≤15 分钟才合并,正常恢复点结束事件。
  * - 患者级锁 + active_key 唯一键防并发重复;OPEN 之外状态 active_key 置空。
- * - 修改/删除/撤销后全量重算该来源事件;失去依据的事件置 INVALIDATED,不抹掉处理历史。
+ * - 修改/删除/撤销后在安全受控时间窗口内重算该来源事件;失去依据的事件置 INVALIDATED,不抹掉处理历史。
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AlertService {
 
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final long MERGE_GAP_MINUTES = 15;
+    private static final long BOUNDED_PADDING_HOURS = 24;
 
     private final AlertRuleMapper ruleMapper;
     private final AlertRecordMapper alertMapper;
@@ -45,6 +49,27 @@ public class AlertService {
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final PatientProfileMapper profileMapper;
+    private final PlatformTransactionManager transactionManager;
+
+    @Autowired
+    public AlertService(AlertRuleMapper ruleMapper, AlertRecordMapper alertMapper,
+                        GlucoseRecordMapper recordMapper, AuditService auditService,
+                        ObjectMapper objectMapper, PatientProfileMapper profileMapper,
+                        PlatformTransactionManager transactionManager) {
+        this.ruleMapper = ruleMapper;
+        this.alertMapper = alertMapper;
+        this.recordMapper = recordMapper;
+        this.auditService = auditService;
+        this.objectMapper = objectMapper;
+        this.profileMapper = profileMapper;
+        this.transactionManager = transactionManager;
+    }
+
+    public AlertService(AlertRuleMapper ruleMapper, AlertRecordMapper alertMapper,
+                        GlucoseRecordMapper recordMapper, AuditService auditService,
+                        ObjectMapper objectMapper, PatientProfileMapper profileMapper) {
+        this(ruleMapper, alertMapper, recordMapper, auditService, objectMapper, profileMapper, null);
+    }
 
     public record Classification(RiskFlag flag, String alertType, Integer level) {
     }
@@ -86,42 +111,105 @@ public class AlertService {
      */
     @Transactional
     public void recomputeAfterChange(long patientId, String dataSource, String dataKind, boolean historical) {
-        profileMapper.requireLock(patientId);
-        doRecompute(patientId, dataSource, dataKind, historical);
+        recomputeAfterChange(patientId, dataSource, dataKind, historical, null, null);
     }
 
-    private void doRecompute(long patientId, String dataSource, String dataKind, boolean historical) {
+    /**
+     * 受控窗口重算：仅扫描受影响区间前后 ±24h；若边界处存在跨界连续异常段，自动安全回退全量重算以保证合并语义绝对精确。
+     */
+    @Transactional
+    public void recomputeAfterChange(long patientId, String dataSource, String dataKind, boolean historical,
+                                     LocalDateTime affectedStart, LocalDateTime affectedEnd) {
+        profileMapper.requireLock(patientId);
+        doRecompute(patientId, dataSource, dataKind, historical, affectedStart, affectedEnd);
+    }
+
+    private void doRecompute(long patientId, String dataSource, String dataKind, boolean historical,
+                             LocalDateTime affectedStart, LocalDateTime affectedEnd) {
         List<AlertRule> rules = loadGlobalRules();
-        List<GlucoseRecord> records = recordMapper.selectList(Wrappers.<GlucoseRecord>lambdaQuery()
-                .eq(GlucoseRecord::getPatientId, patientId)
-                .eq(GlucoseRecord::getDataSource, dataSource)
-                .eq(GlucoseRecord::getDataKind, dataKind)
-                .orderByAsc(GlucoseRecord::getMeasuredAt));
-        List<AlertRecord> events = alertMapper.selectList(Wrappers.<AlertRecord>lambdaQuery()
-                .eq(AlertRecord::getPatientId, patientId)
-                .eq(AlertRecord::getDataSource, dataSource)
-                .eq(AlertRecord::getDataKind, dataKind)
-                .ne(AlertRecord::getEventStatus, Codes.EVENT_INVALIDATED));
+        List<GlucoseRecord> records;
+        List<AlertRecord> events;
+        if (affectedStart != null && affectedEnd != null) {
+            LocalDateTime minTime = affectedStart.isBefore(affectedEnd) ? affectedStart : affectedEnd;
+            LocalDateTime maxTime = affectedStart.isBefore(affectedEnd) ? affectedEnd : affectedStart;
+            LocalDateTime winStart = minTime.minusHours(BOUNDED_PADDING_HOURS);
+            LocalDateTime winEnd = maxTime.plusHours(BOUNDED_PADDING_HOURS);
+            List<GlucoseRecord> boundedRecords = recordMapper.selectList(Wrappers.<GlucoseRecord>lambdaQuery()
+                    .eq(GlucoseRecord::getPatientId, patientId)
+                    .eq(GlucoseRecord::getDataSource, dataSource)
+                    .eq(GlucoseRecord::getDataKind, dataKind)
+                    .ge(GlucoseRecord::getMeasuredAt, winStart)
+                    .le(GlucoseRecord::getMeasuredAt, winEnd)
+                    .orderByAsc(GlucoseRecord::getMeasuredAt));
+            List<AlertRecord> boundedEvents = alertMapper.selectList(Wrappers.<AlertRecord>lambdaQuery()
+                    .eq(AlertRecord::getPatientId, patientId)
+                    .eq(AlertRecord::getDataSource, dataSource)
+                    .eq(AlertRecord::getDataKind, dataKind)
+                    .ne(AlertRecord::getEventStatus, Codes.EVENT_INVALIDATED)
+                    .ge(AlertRecord::getLastAbnormalAt, winStart.minusMinutes(MERGE_GAP_MINUTES))
+                    .le(AlertRecord::getStartAt, winEnd.plusMinutes(MERGE_GAP_MINUTES)));
+
+            boolean touchesLeft = !boundedRecords.isEmpty()
+                    && classify(boundedRecords.get(0).getGlucoseMmol(), rules).flag() != RiskFlag.NONE
+                    && !boundedRecords.get(0).getMeasuredAt().isAfter(winStart.plusMinutes(MERGE_GAP_MINUTES));
+            boolean touchesRight = !boundedRecords.isEmpty()
+                    && classify(boundedRecords.get(boundedRecords.size() - 1).getGlucoseMmol(), rules).flag() != RiskFlag.NONE
+                    && !boundedRecords.get(boundedRecords.size() - 1).getMeasuredAt().isBefore(winEnd.minusMinutes(MERGE_GAP_MINUTES));
+            boolean eventCrossesEdge = boundedEvents.stream().anyMatch(e ->
+                    e.getStartAt().isBefore(winStart) || e.getLastAbnormalAt().isAfter(winEnd));
+
+            if (touchesLeft || touchesRight || eventCrossesEdge) {
+                records = loadAllRecords(patientId, dataSource, dataKind);
+                events = loadAllActiveEvents(patientId, dataSource, dataKind);
+            } else {
+                records = boundedRecords;
+                events = boundedEvents;
+            }
+        } else {
+            records = loadAllRecords(patientId, dataSource, dataKind);
+            events = loadAllActiveEvents(patientId, dataSource, dataKind);
+        }
 
         List<Segment> segments = buildSegments(records, rules);
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(ZONE);
+        Map<String, Segment> segByKey = new HashMap<>(segments.size() * 2);
+        for (Segment seg : segments) {
+            segByKey.put(seg.alertType() + "|" + seg.startAt(), seg);
+        }
+        Map<String, AlertRecord> eventByKey = new HashMap<>(events.size() * 2);
         // 先释放已失效/已结束事件的唯一键，再创建末段，避免旧键挡住新事件。
         for (AlertRecord event : events) {
-            if (segments.stream().noneMatch(s -> s.alertType().equals(event.getAlertType()) && s.startAt().equals(event.getStartAt()))) {
+            String key = event.getAlertType() + "|" + event.getStartAt();
+            if (!segByKey.containsKey(key)) {
                 invalidateEvent(event);
+            } else {
+                eventByKey.putIfAbsent(key, event);
             }
         }
         for (Segment seg : segments.stream().sorted(Comparator.comparing(Segment::open)).toList()) {
-            AlertRecord match = events.stream()
-                    .filter(e -> seg.alertType.equals(e.getAlertType()))
-                    .filter(e -> seg.startAt.equals(e.getStartAt()))
-                    .findFirst().orElse(null);
+            AlertRecord match = eventByKey.get(seg.alertType() + "|" + seg.startAt());
             if (match == null) {
                 createEvent(patientId, dataSource, dataKind, seg, rules, historical, now);
             } else {
                 updateEvent(match, seg, rules, historical, now);
             }
         }
+    }
+
+    private List<GlucoseRecord> loadAllRecords(long patientId, String dataSource, String dataKind) {
+        return recordMapper.selectList(Wrappers.<GlucoseRecord>lambdaQuery()
+                .eq(GlucoseRecord::getPatientId, patientId)
+                .eq(GlucoseRecord::getDataSource, dataSource)
+                .eq(GlucoseRecord::getDataKind, dataKind)
+                .orderByAsc(GlucoseRecord::getMeasuredAt));
+    }
+
+    private List<AlertRecord> loadAllActiveEvents(long patientId, String dataSource, String dataKind) {
+        return alertMapper.selectList(Wrappers.<AlertRecord>lambdaQuery()
+                .eq(AlertRecord::getPatientId, patientId)
+                .eq(AlertRecord::getDataSource, dataSource)
+                .eq(AlertRecord::getDataKind, dataKind)
+                .ne(AlertRecord::getEventStatus, Codes.EVENT_INVALIDATED));
     }
 
     private record Segment(String alertType, int level, LocalDateTime startAt, LocalDateTime lastAbnormalAt,
@@ -327,12 +415,40 @@ public class AlertService {
 
     @Scheduled(fixedDelay = 60000)
     public void expireOpenEvents() {
-        alertMapper.update(null, Wrappers.<AlertRecord>lambdaUpdate()
+        LocalDateTime cutoff = LocalDateTime.now(ZONE).minusMinutes(MERGE_GAP_MINUTES);
+        List<AlertRecord> candidates = alertMapper.selectList(Wrappers.<AlertRecord>lambdaQuery()
+                .select(AlertRecord::getPatientId)
                 .eq(AlertRecord::getEventStatus, Codes.EVENT_OPEN)
-                .lt(AlertRecord::getLastAbnormalAt, LocalDateTime.now().minusMinutes(MERGE_GAP_MINUTES))
-                .set(AlertRecord::getEventStatus, Codes.EVENT_END_UNKNOWN)
-                .set(AlertRecord::getEndAt, null).set(AlertRecord::getActiveKey, null)
-                .setSql("version = version + 1"));
+                .lt(AlertRecord::getLastAbnormalAt, cutoff));
+        if (candidates == null || candidates.isEmpty()) {
+            return;
+        }
+        Set<Long> patientIds = new LinkedHashSet<>();
+        for (AlertRecord r : candidates) {
+            if (r.getPatientId() != null) patientIds.add(r.getPatientId());
+        }
+        for (Long patientId : patientIds) {
+            Runnable action = () -> {
+                profileMapper.lockByUserId(patientId);
+                alertMapper.update(null, Wrappers.<AlertRecord>lambdaUpdate()
+                        .eq(AlertRecord::getPatientId, patientId)
+                        .eq(AlertRecord::getEventStatus, Codes.EVENT_OPEN)
+                        .lt(AlertRecord::getLastAbnormalAt, cutoff)
+                        .set(AlertRecord::getEventStatus, Codes.EVENT_END_UNKNOWN)
+                        .set(AlertRecord::getEndAt, null)
+                        .set(AlertRecord::getActiveKey, null)
+                        .setSql("version = version + 1"));
+            };
+            try {
+                if (transactionManager != null) {
+                    new TransactionTemplate(transactionManager).executeWithoutResult(status -> action.run());
+                } else {
+                    action.run();
+                }
+            } catch (Exception e) {
+                log.warn("expireOpenEvents failed for patient={}: {}", patientId, e.getMessage());
+            }
+        }
     }
 
     private static String activeKey(long patientId, String source, String kind, String type) {
@@ -350,7 +466,7 @@ public class AlertService {
                 : "高读数提醒:最高 " + seg.max() + " mmol/L,请关注";
     }
 
-    private static String snapshot(List<AlertRule> rules) {
+    private String snapshot(List<AlertRule> rules) {
         try {
             Map<String, Object> snap = new LinkedHashMap<>();
             for (AlertRule rule : rules) {
@@ -359,7 +475,7 @@ public class AlertService {
                         "severe", rule.getSevereThreshold(),
                         "version", rule.getVersion()));
             }
-            return new ObjectMapper().writeValueAsString(snap);
+            return objectMapper.writeValueAsString(snap);
         } catch (Exception e) {
             return "{}";
         }

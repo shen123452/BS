@@ -1,7 +1,12 @@
 {
   "description": "糖尿病血糖时序监测与智能问答 · 患者端微信原生小程序",
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      {
+        "type": "folder",
+        "value": ".cloudbase"
+      }
+    ],
     "include": []
   },
   "setting": {

@@ -1,5 +1,7 @@
 # 本地开发环境(个人毕设,直接使用 root;不对外发布)。
 spring:
+  config:
+    import: optional:file:./application-local.yml,optional:file:./glucose-system/backend/application-local.yml
   datasource:
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:glucose_db}?serverTimezone=Asia/Shanghai&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true
     username: ${DB_USER:root}
@@ -16,6 +18,15 @@ spring:
 app:
   wx:
     allow-mock: true
+  llm:
+    base-url: ${LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    api-key: ${LLM_API_KEY:}
+    model: ${LLM_MODEL:qwen-plus}
+  embedding:
+    base-url: ${EMBEDDING_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    api-key: ${EMBEDDING_API_KEY:}
+    model: ${EMBEDDING_MODEL:text-embedding-v3}
+    dim: ${EMBEDDING_DIM:1024}
 
 logging:
   level:

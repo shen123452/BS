@@ -1,6 +1,15 @@
 const api = require('../../api/index')
 const { ensureSession } = require('../../utils/session')
 
+const MEASURE_TYPES = [
+  { value: 1, label: '空腹' },
+  { value: 2, label: '餐前' },
+  { value: 3, label: '餐后2小时' },
+  { value: 4, label: '睡前' },
+  { value: 5, label: '随机' },
+  { value: 6, label: '凌晨' }
+]
+
 Page({
   data: {
     loading: false,
@@ -8,9 +17,12 @@ Page({
     total: 0,
     date: '',
     dataSource: '',
+    measureType: null,
+    measureTypes: MEASURE_TYPES,
     emptyTitle: '',
-    emptyTip: ''
-    , pageNum: 1, hasMore: false, loadingMore: false, errorMsg: ''
+    emptyTip: '',
+    pageNum: 1, hasMore: false, loadingMore: false, errorMsg: '',
+    editing: null
   },
 
   onLoad(options) {
@@ -48,6 +60,7 @@ Page({
       pageNum,
       pageSize: 20,
       dataSource: this.data.dataSource || undefined,
+      measureType: this.data.measureType || undefined,
       date: this.data.date || undefined
     }).then(data => {
       if (version !== this._loadVersion) return
@@ -59,7 +72,7 @@ Page({
           ? (r.riskFlag.includes('SEVERE') ? '严重' : '') + (r.riskFlag.indexOf('LOW') === 0 ? '低' : '高') + '提醒'
           : ''
       }))
-      const filtered = this.data.date || this.data.dataSource
+      const filtered = this.data.date || this.data.dataSource || this.data.measureType
       const allRecords = append ? this.data.records.concat(records) : records
       this.setData({
         records: allRecords,
@@ -69,7 +82,7 @@ Page({
         loading: false,
         loadingMore: false,
         emptyTitle: filtered ? '没有符合条件的记录' : '还没有任何记录',
-        emptyTip: filtered ? '可以切换来源或清除筛选' : '记下第一次测量，记录会按时间保存在这里'
+        emptyTip: filtered ? '可以切换来源、测量类型或清除筛选' : '记下第一次测量，记录会按时间保存在这里'
       })
     }).catch(e => {
       if (version !== this._loadVersion) return
@@ -79,7 +92,18 @@ Page({
 
   setSource(e) {
     const source = e.currentTarget.dataset.source
-    this.setData({ dataSource: this.data.dataSource === source ? '' : source })
+    const nextSource = this.data.dataSource === source ? '' : source
+    this.setData({
+      dataSource: nextSource,
+      measureType: nextSource === 'CGM' ? null : this.data.measureType
+    })
+    this.load()
+  },
+
+  setMeasureType(e) {
+    const raw = e.currentTarget.dataset.type
+    const value = raw === '' || raw === null || raw === undefined ? null : Number(raw)
+    this.setData({ measureType: this.data.measureType === value ? null : value })
     this.load()
   },
 
@@ -95,7 +119,7 @@ Page({
 
   goRecord() { wx.navigateTo({ url: '/pages/glucose/record' }) },
   goImport() { wx.navigateTo({ url: '/subpackages/import/pages/preview' }) },
-  clearFilters() { this.setData({ date: '', dataSource: '' }); return this.load() },
+  clearFilters() { this.setData({ date: '', dataSource: '', measureType: null }); return this.load() },
 
   editRecord(e) {
     const r = this.data.records.find(x => String(x.id) === String(e.currentTarget.dataset.id))
@@ -104,27 +128,65 @@ Page({
       wx.showToast({ title: 'CGM 记录不支持单条编辑,请通过批次撤销纠正', icon: 'none', duration: 2500 })
       return
     }
-    wx.showModal({
-      title: '修改记录',
-      editable: true,
-      placeholderText: '输入新的血糖值(mmol/L,一位小数)',
-      success: res => {
-        if (!res.confirm || !res.content) return
-        const v = Number(res.content)
-        if (Number.isNaN(v) || v < 0.5 || v > 40) {
-          wx.showToast({ title: '数值须在 0.5 – 40.0 之间', icon: 'none' })
-          return
-        }
-        api.updateGlucose(r.id, {
-          measuredAt: r.measuredAt,
-          glucoseMmol: v,
-          measureType: Number(r.measureType),
-          note: r.note || undefined
-        }).then(() => {
-          wx.showToast({ title: '已修改' })
-          this.load()
-        }).catch(err => wx.showToast({ title: err.message, icon: 'none' }))
+    this.setData({
+      editing: {
+        id: r.id,
+        measuredAt: r.measuredAt,
+        glucose: String(r.glucoseMmol || ''),
+        measureType: Number(r.measureType || 5),
+        note: r.note || '',
+        error: '',
+        saving: false
       }
+    })
+  },
+
+  closeEdit() {
+    if (this.data.editing && this.data.editing.saving) return
+    this.setData({ editing: null })
+  },
+
+  stopTap() {},
+
+  onEditInput(e) {
+    if (!this.data.editing) return
+    const field = e.currentTarget.dataset.field
+    this.setData({ editing: { ...this.data.editing, [field]: e.detail.value, error: '' } })
+  },
+
+  onEditPickType(e) {
+    if (!this.data.editing) return
+    this.setData({ editing: { ...this.data.editing, measureType: Number(e.currentTarget.dataset.value), error: '' } })
+  },
+
+  saveEdit() {
+    const ed = this.data.editing
+    if (!ed || ed.saving) return
+    const raw = String(ed.glucose || '').trim()
+    const v = Number(raw)
+    if (raw === '' || Number.isNaN(v)) {
+      this.setData({ editing: { ...ed, error: '请输入血糖值' } }); return
+    }
+    if (!/^\d+(\.\d?)?$/.test(raw)) {
+      this.setData({ editing: { ...ed, error: '血糖值最多一位小数' } }); return
+    }
+    if (v < 0.5 || v > 40.0) {
+      this.setData({ editing: { ...ed, error: '数值须在 0.5 – 40.0 mmol/L 之间' } }); return
+    }
+    this.setData({ editing: { ...ed, saving: true, error: '' } })
+    return api.updateGlucose(ed.id, {
+      measuredAt: ed.measuredAt,
+      glucoseMmol: v,
+      measureType: Number(ed.measureType),
+      note: String(ed.note || '').trim() || undefined
+    }).then(() => {
+      this.setData({ editing: null })
+      if (typeof wx !== 'undefined' && typeof wx.showToast === 'function') {
+        wx.showToast({ title: '已修改' })
+      }
+      return this.load()
+    }).catch(err => {
+      this.setData({ editing: { ...this.data.editing, saving: false, error: err.message || '修改失败' } })
     })
   },
 

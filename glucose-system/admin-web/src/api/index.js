@@ -40,7 +40,8 @@ export const glucoseApi = {
   summary: params => request('GET', '/api/admin/analysis/patient/' + params.patientId + '?' + qs(params)),
   daily: params => request('GET', `/api/admin/analysis/patient/${params.patientId}/daily?` + qs(params)),
   trend: params => request('GET', `/api/admin/analysis/patient/${params.patientId}/trend?` + qs(params)),
-  agp: params => request('GET', `/api/admin/analysis/patient/${params.patientId}/agp?` + qs(params))
+  agp: params => request('GET', `/api/admin/analysis/patient/${params.patientId}/agp?` + qs(params)),
+  forecast: params => request('GET', `/api/admin/analysis/patient/${params.patientId}/forecast?` + qs(params))
 }
 
 export const alertsApi = {
@@ -51,6 +52,7 @@ export const alertsApi = {
 export const qaApi = {
   sessions: params => request('GET', '/api/admin/qa/sessions?' + qs(params)),
   messages: sessionId => request('GET', `/api/admin/qa/sessions/${sessionId}/messages`),
+  sources: messageId => request('GET', `/api/admin/qa/messages/${messageId}/sources`),
   reply: (sessionId, body) => request('POST', `/api/admin/qa/sessions/${sessionId}/reply`, body)
 }
 

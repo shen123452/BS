@@ -160,6 +160,26 @@ page {
   font-weight: 500;
 }
 
+.plain-summary {
+  margin-top: 14rpx;
+  padding: 16rpx 20rpx;
+  background: #F0F9FF;
+  border: 1rpx solid #BAE6FD;
+  border-radius: 16rpx;
+  font-size: 25rpx;
+  line-height: 1.65;
+  color: #0C4A6E;
+}
+
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8rpx 20rpx;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #64748B;
+}
+
 .status-reasons {
   margin-top: 12rpx;
   padding-top: 12rpx;
@@ -452,4 +472,43 @@ page {
   padding: 4rpx 12rpx;
   border-radius: 9999rpx;
   font-weight: 600;
+}
+
+/* 短期时序预测卡片 */
+.forecast-tags { display: flex; flex-wrap: wrap; gap: 12rpx; margin: 12rpx 0 12rpx; }
+.forecast-base-meta {
+  font-size: 23rpx;
+  color: #475569;
+  margin-bottom: 14rpx;
+  line-height: 1.5;
+}
+.forecast-grid {
+  display: flex; align-items: stretch;
+  border: 1rpx solid #E2E8F0; border-radius: 16rpx; background: #F8FAFC; overflow: hidden;
+}
+.forecast-cell {
+  flex: 1; padding: 18rpx 10rpx; text-align: center;
+  border-right: 1rpx solid #E2E8F0;
+}
+.forecast-cell:last-child { border-right: none; }
+.forecast-cell-label { font-size: 22rpx; color: #64748B; margin-bottom: 6rpx; }
+.forecast-cell-val { font-size: 32rpx; font-weight: 700; color: #0F172A; line-height: 1.2; }
+.forecast-unit { font-size: 20rpx; font-weight: 500; color: #64748B; margin-left: 4rpx; }
+.forecast-val-primary { color: #1D4ED8; }
+.forecast-ci { font-size: 20rpx; color: #64748B; margin-top: 6rpx; }
+.forecast-chart {
+  display: block;
+  width: 100%;
+  height: 185px;
+  margin: 18rpx 0 8rpx;
+  background: #FFFFFF;
+  border-radius: 14rpx;
+}
+.forecast-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8rpx 20rpx;
+  font-size: 22rpx;
+  color: #64748B;
+  margin-top: 6rpx;
 }

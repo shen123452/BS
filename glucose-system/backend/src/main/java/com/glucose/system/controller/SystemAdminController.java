@@ -7,14 +7,17 @@ import com.glucose.common.api.PageResult;
 import com.glucose.common.api.Result;
 import com.glucose.common.enums.Codes;
 import com.glucose.common.exception.BusinessException;
+import com.glucose.config.JacksonConfig;
+import com.glucose.patient.entity.PatientProfile;
 import com.glucose.security.LoginContext;
 import com.glucose.security.LoginUser;
 import com.glucose.system.entity.SysUser;
 import com.glucose.system.mapper.SysUserMapper;
 import com.glucose.system.service.AuditService;
 import jakarta.validation.constraints.NotBlank;
-import lombok.Data;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.validation.annotation.Validated;
@@ -22,6 +25,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 医生账号管理(仅管理员)与患者管理。
@@ -40,8 +44,10 @@ public class SystemAdminController {
 
     /* ================= 医生账号 ================= */
 
-    public record DoctorUpsertReq(@NotBlank String username, String realName, String phone,
-                                  String password) {
+    public record DoctorUpsertReq(@NotBlank @Size(max = 50) String username,
+                                  @Size(max = 50) String realName,
+                                  @Size(max = 20) String phone,
+                                  @Size(max = 100) String password) {
     }
 
     public record DoctorVO(String id, String username, String realName, String phone,
@@ -63,13 +69,14 @@ public class SystemAdminController {
     @PostMapping("/users/doctors")
     @PreAuthorize("hasRole('ADMIN')")
     public Result<DoctorVO> createDoctor(@RequestBody @Validated DoctorUpsertReq req) {
+        String username = req.username().trim();
         Long exists = sysUserMapper.selectCount(Wrappers.<SysUser>lambdaQuery()
-                .eq(SysUser::getUsername, req.username()));
+                .eq(SysUser::getUsername, username));
         if (exists != null && exists > 0) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "用户名已存在");
         }
         SysUser user = new SysUser();
-        user.setUsername(req.username());
+        user.setUsername(username);
         user.setPassword(passwordEncoder.encode(requirePassword(req.password())));
         user.setRealName(req.realName());
         user.setPhone(req.phone());
@@ -77,9 +84,13 @@ public class SystemAdminController {
         user.setDataMode(Codes.KIND_REAL);
         user.setStatus(1);
         user.setAuthVersion(0L);
-        sysUserMapper.insert(user);
+        try {
+            sysUserMapper.insert(user);
+        } catch (DuplicateKeyException e) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "用户名已存在");
+        }
         auditService.record(LoginContext.currentUserId(), "doctor.create", "sys_user",
-                String.valueOf(user.getId()), "创建医生账号 " + req.username(), null);
+                String.valueOf(user.getId()), "创建医生账号 " + username, null);
         return Result.ok(toDoctorVO(user));
     }
 
@@ -88,9 +99,11 @@ public class SystemAdminController {
     public Result<DoctorVO> updateDoctor(@PathVariable long id, @RequestBody DoctorUpsertReq req) {
         SysUser user = requireDoctor(id);
         if (req.realName() != null) {
+            if (req.realName().length() > 50) throw new BusinessException(ErrorCode.PARAM_ERROR, "姓名最多 50 字");
             user.setRealName(req.realName());
         }
         if (req.phone() != null) {
+            if (req.phone().length() > 20) throw new BusinessException(ErrorCode.PARAM_ERROR, "手机号最多 20 字");
             user.setPhone(req.phone());
         }
         if (req.password() != null && !req.password().isBlank()) {
@@ -136,9 +149,9 @@ public class SystemAdminController {
         var query = Wrappers.<SysUser>lambdaQuery()
                 .eq(SysUser::getRole, Codes.ROLE_PATIENT);
         if (Codes.ROLE_DOCTOR.equals(user.role())) {
-            List<Long> boundIds = profileMapper.selectList(Wrappers.<com.glucose.patient.entity.PatientProfile>lambdaQuery()
-                            .eq(com.glucose.patient.entity.PatientProfile::getDoctorId, user.userId()))
-                    .stream().map(com.glucose.patient.entity.PatientProfile::getUserId).toList();
+            List<Long> boundIds = profileMapper.selectList(Wrappers.<PatientProfile>lambdaQuery()
+                            .eq(PatientProfile::getDoctorId, user.userId()))
+                    .stream().map(PatientProfile::getUserId).toList();
             if (boundIds.isEmpty()) {
                 return Result.ok(PageResult.of(0, pageNum, List.of()));
             }
@@ -149,9 +162,18 @@ public class SystemAdminController {
         }
         Page<SysUser> page = sysUserMapper.selectPage(new Page<>(pageNum, Math.min(pageSize, 100)),
                 query.orderByDesc(SysUser::getCreatedAt));
+        List<SysUser> users = page.getRecords();
+        if (users.isEmpty()) {
+            return Result.ok(PageResult.of(page.getTotal(), page.getCurrent(), List.of()));
+        }
+        // 批量加载 patient_profile 消除 N+1
+        List<Long> userIds = users.stream().map(SysUser::getId).toList();
+        Map<Long, PatientProfile> profileMap = profileMapper.selectList(Wrappers.<PatientProfile>lambdaQuery()
+                        .in(PatientProfile::getUserId, userIds))
+                .stream().collect(Collectors.toMap(PatientProfile::getUserId, p -> p, (a, b) -> a));
         Map<Long, String> doctorNames = loadDoctorNames();
-        List<PatientListVO> records = page.getRecords().stream()
-                .map(u -> toPatientVO(user, u, doctorNames))
+        List<PatientListVO> records = users.stream()
+                .map(u -> toPatientVO(u, profileMap.get(u.getId()), doctorNames))
                 .toList();
         return Result.ok(PageResult.of(page.getTotal(), page.getCurrent(), records));
     }
@@ -162,8 +184,22 @@ public class SystemAdminController {
         LoginUser user = LoginContext.current();
         patientAccessService.requireReadable(user, id);
         SysUser u = sysUserMapper.selectById(id);
+        if (u == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "患者不存在");
+        }
         var profile = patientAccessService.requireProfile(id);
-        Map<Long, String> doctorNames = loadDoctorNames();
+        String doctorName = "";
+        if (profile.getDoctorId() != null) {
+            SysUser doc = sysUserMapper.selectById(profile.getDoctorId());
+            if (doc != null) {
+                doctorName = (doc.getRealName() != null && !doc.getRealName().isBlank())
+                        ? doc.getRealName() : doc.getUsername();
+            }
+        }
+        if (Codes.ROLE_ADMIN.equals(user.role())) {
+            auditService.record(user.userId(), "admin.view.patient", "patient", String.valueOf(id),
+                    "管理员查看患者详情", null);
+        }
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("userId", String.valueOf(u.getId()));
         out.put("username", u.getUsername());
@@ -179,8 +215,7 @@ public class SystemAdminController {
         out.put("targetRevision", profile.getTargetRevision());
         out.put("dataRevision", profile.getDataRevision());
         out.put("doctorId", profile.getDoctorId() == null ? "" : String.valueOf(profile.getDoctorId()));
-        out.put("doctorName", profile.getDoctorId() == null ? ""
-                : doctorNames.getOrDefault(profile.getDoctorId(), ""));
+        out.put("doctorName", doctorName);
         return Result.ok(out);
     }
 
@@ -198,9 +233,9 @@ public class SystemAdminController {
         } else {
             profile.setDoctorId(null);
         }
-        profileMapper.update(null, Wrappers.<com.glucose.patient.entity.PatientProfile>lambdaUpdate()
-                .eq(com.glucose.patient.entity.PatientProfile::getId, profile.getId())
-                .set(com.glucose.patient.entity.PatientProfile::getDoctorId, profile.getDoctorId()));
+        profileMapper.update(null, Wrappers.<PatientProfile>lambdaUpdate()
+                .eq(PatientProfile::getId, profile.getId())
+                .set(PatientProfile::getDoctorId, profile.getDoctorId()));
         auditService.record(LoginContext.currentUserId(), "patient.bind", "patient_profile",
                 String.valueOf(id), "设置患者绑定医生: " + doctorId, null);
         return Result.ok();
@@ -213,7 +248,7 @@ public class SystemAdminController {
         if (status == null || (status != 0 && status != 1)) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "status 必须为 0 或 1");
         }
-        SysUser user = requireUser(id);
+        SysUser user = requirePatient(id);
         user.setStatus(status);
         user.setAuthVersion(user.getAuthVersion() + 1);
         sysUserMapper.updateById(user);
@@ -227,28 +262,26 @@ public class SystemAdminController {
     private static DoctorVO toDoctorVO(SysUser user) {
         return new DoctorVO(String.valueOf(user.getId()), user.getUsername(), user.getRealName(),
                 user.getPhone(), user.getStatus(),
-                user.getCreatedAt() == null ? "" : user.getCreatedAt().toString());
+                user.getCreatedAt() == null ? "" : user.getCreatedAt().format(JacksonConfig.DATETIME));
     }
 
-    private PatientListVO toPatientVO(LoginUser viewer, SysUser u, Map<Long, String> doctorNames) {
-        var profile = profileMapper.selectOne(Wrappers.<com.glucose.patient.entity.PatientProfile>lambdaQuery()
-                .eq(com.glucose.patient.entity.PatientProfile::getUserId, u.getId()));
+    private PatientListVO toPatientVO(SysUser u, PatientProfile profile, Map<Long, String> doctorNames) {
         String doctorId = profile != null && profile.getDoctorId() != null ? String.valueOf(profile.getDoctorId()) : "";
         return new PatientListVO(String.valueOf(u.getId()), u.getUsername(),
                 u.getRealName() == null ? "" : u.getRealName(),
                 u.getPhone() == null ? "" : u.getPhone(),
                 u.getDataMode(), u.getStatus(), doctorId,
-                doctorId.isEmpty() ? "" : doctorNames.getOrDefault(Long.parseLong(doctorId), ""),
+                doctorId.isEmpty() ? "" : doctorNames.getOrDefault(profile.getDoctorId(), ""),
                 profile == null || profile.getDiabetesType() == null ? "" : profile.getDiabetesType(),
-                u.getCreatedAt() == null ? "" : u.getCreatedAt().toString());
+                u.getCreatedAt() == null ? "" : u.getCreatedAt().format(JacksonConfig.DATETIME));
     }
 
     private Map<Long, String> loadDoctorNames() {
         List<SysUser> doctors = sysUserMapper.selectList(Wrappers.<SysUser>lambdaQuery()
                 .eq(SysUser::getRole, Codes.ROLE_DOCTOR));
-        return doctors.stream().collect(java.util.stream.Collectors.toMap(
+        return doctors.stream().collect(Collectors.toMap(
                 SysUser::getId,
-                u -> u.getRealName() == null ? u.getUsername() : u.getRealName(),
+                u -> (u.getRealName() != null && !u.getRealName().isBlank()) ? u.getRealName() : u.getUsername(),
                 (a, b) -> a));
     }
 
@@ -260,10 +293,10 @@ public class SystemAdminController {
         return user;
     }
 
-    private SysUser requireUser(long id) {
+    private SysUser requirePatient(long id) {
         SysUser user = sysUserMapper.selectById(id);
-        if (user == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND);
+        if (user == null || !Codes.ROLE_PATIENT.equals(user.getRole())) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "患者不存在");
         }
         return user;
     }

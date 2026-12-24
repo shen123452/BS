@@ -13,11 +13,11 @@ import assert from 'node:assert/strict'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const out = path.join(root, 'glucose-system/tests/.artifacts/ui-completion-2026-11-13')
 await fs.mkdir(out, { recursive: true })
-const backendJar = process.env.ACCEPTANCE_BACKEND_JAR || path.join(root,'glucose-system/backend/target/glucose-backend.jar')
+const backendJar = process.env.BACKEND_JAR || process.env.ACCEPTANCE_BACKEND_JAR || path.join(root, 'glucose-system/backend/target/glucose-backend.jar')
 const suffix = randomUUID().replaceAll('-', '').slice(0, 16)
 const db = 'glucose_ui_test_' + suffix, migratedDb = 'glucose_med_upgrade_' + suffix
-const mysql = process.env.MYSQL_CLIENT || 'C:/Program Files/MySQL/MySQL Server 5.7/bin/mysql.exe'
-const redisExe = process.env.REDIS_SERVER || 'D:/Redis-x64-5.0.14.1/redis-server.exe'
+const mysql = process.env.MYSQL_BIN || process.env.MYSQL_CLIENT || 'C:/Program Files/MySQL/MySQL Server 5.7/bin/mysql.exe'
+const redisExe = process.env.REDIS_BIN || process.env.REDIS_SERVER || 'D:/Redis-x64-5.0.14.1/redis-server.exe'
 const dev = await fs.readFile(path.join(root, 'glucose-system/backend/src/main/resources/application-dev.yml'), 'utf8')
 const dbPassword = process.env.LOCAL_TEST_DB_PASSWORD || /DB_PASSWORD:([^}]+)\}/.exec(dev)?.[1]
 assert.ok(dbPassword, '需要本机测试数据库凭据')
@@ -50,7 +50,7 @@ async function ok(method, url, token, body) {
 }
 async function adminLogin(username, password) {
   const cap = await ok('GET','/api/common/captcha')
-  const redisCli = path.join(path.dirname(redisExe), 'redis-cli.exe')
+  const redisCli = process.env.REDIS_CLI || path.join(path.dirname(redisExe), 'redis-cli.exe')
   const r = spawnSync(redisCli, ['-h','127.0.0.1','-p',String(redisPort),'GET','auth:cap:' + cap.captchaId], { encoding:'utf8', windowsHide:true })
   assert.equal(r.status, 0)
   return ok('POST','/api/admin/auth/login','',{ username, password, captchaId:cap.captchaId, captchaCode:r.stdout.trim() })
@@ -114,7 +114,8 @@ try {
   // This timestamp conflicts with seeded CGM; use a new complete local day/time in a separate account for import flow.
   const batch=await multipart(csv,empty.token,'import-fixture');assert.equal(batch.status,'READY')
   const configModule=await import(pathToFileURL(path.join(root,'glucose-system/admin-web/node_modules/vite/dist/node/index.js')))
-  web=await configModule.createServer({root:path.join(root,'glucose-system/admin-web'),server:{host:'127.0.0.1',port:0,proxy:{'/api':{target:base,changeOrigin:true}}}});await web.listen();const webBase=web.resolvedUrls.local[0].replace(/\/$/,'')
+  const adminPort = Number(process.env.ADMIN_PORT || 0)
+  web=await configModule.createServer({root:path.join(root,'glucose-system/admin-web'),server:{host:'127.0.0.1',port:adminPort,proxy:{'/api':{target:base,changeOrigin:true}}}});await web.listen();const webBase=web.resolvedUrls.local[0].replace(/\/$/,'')
   const runtime={base,webBase,providerBase,project,admin,doctor,patient,empty,docId:doc.id,sessionId:session.sessionId,batch,csv}
   await fs.writeFile(path.join(out,'.runtime.json'),JSON.stringify(runtime))
   await fs.writeFile(path.join(out,'integration-results.json'),JSON.stringify({passed:true,environment:{mysql:sql('SELECT VERSION()'),redis:'isolated 5.0.14.1',model:'controlled loopback fixture; no real model calls',miniapp:'separate project copy',wechatAuth:'local mock only'},checks:['isolated authentication','doctor binding','14-day CGM with gap','SMBG isolated points','medication plan','NO_COVERAGE','RAG with citations','provider failure degradation','human reply','CSV preview'],modelCalls},null,2))

@@ -1,7 +1,9 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { doctorsApi } from '../api'
+import { formatDateTime } from '../utils/format'
 
 const loading = ref(false)
 const loadError = ref('')
@@ -10,6 +12,8 @@ const list = ref([])
 const total = ref(0)
 const query = reactive({ pageNum: 1, pageSize: 20 })
 const dialog = reactive({ visible: false, mode: 'create', id: null, submitting: false, error: '', form: blankForm() })
+
+const formatTime = val => typeof formatDateTime === 'function' ? formatDateTime(val) : (val || '—')
 
 function blankForm() {
   return { username: '', realName: '', phone: '', password: '' }
@@ -117,7 +121,9 @@ onMounted(load)
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="createdAt" label="创建时间" width="170" />
+      <el-table-column label="创建时间" width="170">
+        <template #default="{ row }"><span class="mono-num">{{ formatTime(row.createdAt) }}</span></template>
+      </el-table-column>
       <el-table-column label="操作" width="140" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>

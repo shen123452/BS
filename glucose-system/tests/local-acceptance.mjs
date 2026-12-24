@@ -31,13 +31,31 @@ async function until(check, label, attempts = 60) {
   throw new Error('Timed out: ' + label)
 }
 const provider = createServer(async (req, res) => {
-  for await (const chunk of req) { /* consume */ }
-  res.setHeader('Content-Type', 'application/json')
-  if (req.url.endsWith('/embeddings')) return res.end(JSON.stringify({ data: [{ embedding: [1, 0] }] }))
+  let raw = ''
+  for await (const chunk of req) { raw += chunk }
+  let parsed = {}
+  try { parsed = JSON.parse(raw || '{}') } catch {}
+  if (req.url.endsWith('/embeddings')) {
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ data: [{ embedding: [1, 0] }] }))
+  }
   modelCalls++
   if (providerMode === 'slow') await pause(1500)
-  if (providerMode === 'fail') { res.statusCode = 503; return res.end('{"error":"controlled failure"}') }
+  if (providerMode === 'fail') {
+    res.statusCode = 503
+    res.setHeader('Content-Type', 'application/json')
+    return res.end('{"error":"controlled failure"}')
+  }
   const content = providerMode === 'uncited' ? '这是没有引用的测试回答。' : '这是隔离验收资料的回答。[S1]'
+  if (parsed.stream) {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+    const mid = Math.ceil(content.length / 2)
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: content.slice(0, mid) } }] })}\n\n`)
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: content.slice(mid) } }] })}\n\n`)
+    res.end('data: [DONE]\n\n')
+    return
+  }
+  res.setHeader('Content-Type', 'application/json')
   res.end(JSON.stringify({ choices: [{ message: { content } }] }))
 })
 await new Promise(r => provider.listen(0, '127.0.0.1', r))
@@ -46,6 +64,36 @@ async function request(method, url, token, body) {
   const multipart = body instanceof FormData
   const res = await fetch(base + url, { method, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(!multipart && body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : multipart ? body : JSON.stringify(body), signal: AbortSignal.timeout(20000) })
   const json = await res.json(); return { status: res.status, ...json }
+}
+async function requestSse(url, token, body) {
+  const res = await fetch(base + url, {
+    method: 'POST',
+    headers: {
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream'
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000)
+  })
+  const text = await res.text()
+  const events = []
+  for (const block of text.replace(/\r\n/g, '\n').split('\n\n')) {
+    if (!block.trim()) continue
+    let eventName = 'message'
+    const dataLines = []
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+    }
+    if (!dataLines.length) continue
+    const rawData = dataLines.join('\n')
+    let payload = rawData
+    try { payload = JSON.parse(rawData) } catch {}
+    events.push({ event: eventName, data: payload })
+  }
+  const doneEvent = events.find(e => e.event === 'done')
+  return { status: res.status, events, done: doneEvent ? doneEvent.data : null }
 }
 async function ok(method, url, token, body) { const result = await request(method, url, token, body); assert.equal(result.code, 0, `${method} ${url}: ${result.code} ${result.message}`); return result.data }
 async function check(name, test) { const start = performance.now(); const detail = await test(); checks.push({ name, passed: true, ms: Math.round(performance.now() - start), ...(detail ? { detail } : {}) }); console.log('PASS ' + name) }
@@ -59,13 +107,14 @@ try {
   docker(['run', '-d', '--rm', '--name', redis, '-p', '127.0.0.1:16386:6379', 'redis:7']); created.push(redis)
   await until(() => sql('SELECT 1') === '1', 'MySQL readiness')
   sql(await fs.readFile(path.join(root, 'sql/schema.sql'), 'utf8'))
+  const backendJar = process.env.BACKEND_JAR || process.env.ACCEPTANCE_BACKEND_JAR || path.join(root, 'glucose-system/backend/target/glucose-backend.jar')
   const providerBase = 'http://127.0.0.1:' + provider.address().port + '/v1'
-  backend = spawn('java', ['-jar', path.join(root, 'glucose-system/backend/target/glucose-backend.jar'), '--server.port=18083', '--spring.profiles.active=dev', '--app.demo.enabled=true', '--app.import.temp-dir=' + importDir, '--logging.level.com.glucose=INFO'], { cwd: root, windowsHide: true, env: { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: '13316', DB_NAME: 'glucose_db', DB_USER: 'root', DB_PASSWORD: secret, REDIS_HOST: '127.0.0.1', REDIS_PORT: '16386', REDIS_PASSWORD: '', JWT_SECRET: jwt, GLUCOSE_ADMIN_USERNAME: 'acceptance_admin', GLUCOSE_ADMIN_PASSWORD: adminPassword, WX_APPID: '', WX_SECRET: '', LLM_BASE_URL: providerBase, LLM_API_KEY: 'isolated-provider', LLM_MODEL: 'fixture', EMBEDDING_BASE_URL: providerBase, EMBEDDING_API_KEY: 'isolated-provider', EMBEDDING_MODEL: 'fixture', EMBEDDING_DIM: '2' } })
+  backend = spawn('java', ['-jar', backendJar, '--server.port=18083', '--spring.profiles.active=dev', '--app.demo.enabled=true', '--app.import.temp-dir=' + importDir, '--logging.level.com.glucose=INFO'], { cwd: root, windowsHide: true, env: { ...process.env, DB_HOST: '127.0.0.1', DB_PORT: '13316', DB_NAME: 'glucose_db', DB_USER: 'root', DB_PASSWORD: secret, REDIS_HOST: '127.0.0.1', REDIS_PORT: '16386', REDIS_PASSWORD: '', JWT_SECRET: jwt, GLUCOSE_ADMIN_USERNAME: 'acceptance_admin', GLUCOSE_ADMIN_PASSWORD: adminPassword, WX_APPID: '', WX_SECRET: '', LLM_BASE_URL: providerBase, LLM_API_KEY: 'isolated-provider', LLM_MODEL: 'fixture', EMBEDDING_BASE_URL: providerBase, EMBEDDING_API_KEY: 'isolated-provider', EMBEDDING_MODEL: 'fixture', EMBEDDING_DIM: '2' } })
   backend.stdout.on('data', b => { backendLog += b.toString() }); backend.stderr.on('data', b => { backendLog += b.toString() })
   await until(async () => (await request('GET', '/api/common/captcha')).code === 0, 'backend startup')
   await until(() => sql("USE glucose_db; SELECT COUNT(*) FROM sys_user WHERE username='demo_patient'") === '1' && sql("USE glucose_db; SELECT COUNT(*) FROM sys_user WHERE username='acceptance_admin'") === '1', 'demo and admin initialization')
   sql('USE glucose_db; ALTER TABLE sys_user AUTO_INCREMENT=200;')
-  let a, b, admin, sessionId
+  let a, b, admin, doctorLogin, sessionId
   await check('认证与真实数据库初始化', async () => {
     assert.equal((await request('GET', '/api/app/profile')).status, 401)
     a = await ok('POST', '/api/app/auth/wx-login', '', { code: 'local-a-' + suffix }); b = await ok('POST', '/api/app/auth/wx-login', '', { code: 'local-b-' + suffix })
@@ -82,10 +131,22 @@ try {
     assert.equal(sql(`USE glucose_db; SELECT COUNT(*) FROM operation_log WHERE actor_id=${admin.userId} AND action='admin.view.dashboard'`), '1')
     return { activePatients: Number(overview.activePatients), recordsLast7Days: Number(overview.recordsLast7Days), pendingAlerts: Number(overview.pendingAlerts) }
   })
-  await check('演示账号隔离、14日CGM覆盖与缺测区间', async () => {
+  await check('演示账号隔离、14日CGM覆盖与缺测区间及短期预测', async () => {
     const demo = await ok('POST', '/api/app/auth/wx-login', '', { code: 'glucose-local-demo' }); assert.equal(demo.dataMode, 'DEMO')
     const summary = await ok('GET', '/api/app/analysis/summary?dataSource=CGM', demo.token); assert.equal(summary.dataKind, 'DEMO'); assert.equal(summary.metricStatus, 'QUALIFIED'); assert.equal(summary.pointCount, 4002)
     const trend = await ok('GET', '/api/app/analysis/trend?dataSource=CGM', demo.token); assert.equal(trend.gaps.length, 1); assert.ok(trend.displayPoints <= 2000)
+    const forecast = await ok('GET', '/api/app/analysis/forecast?dataSource=CGM', demo.token)
+    assert.equal(forecast.status, 'READY')
+    assert.match(String(forecast.baseTime || ''), /^\d{4}-\d{2}-\d{2}/)
+    assert.equal(typeof forecast.stale, 'boolean')
+    assert.equal(typeof forecast.isHistoricalWindow, 'boolean')
+    assert.equal(typeof forecast.severe, 'boolean')
+    assert.ok(forecast.pred30Min != null && forecast.pred60Min != null && forecast.predictions.length > 0)
+    const smbgForecast = await ok('GET', '/api/app/analysis/forecast?dataSource=SMBG', demo.token)
+    assert.equal(smbgForecast.status, 'NOT_APPLICABLE')
+    const adminForecast = await ok('GET', `/api/admin/analysis/patient/${demo.userId}/forecast?dataSource=CGM`, admin.token)
+    assert.equal(adminForecast.status, 'READY')
+    assert.equal(sql(`USE glucose_db; SELECT COUNT(*) FROM operation_log WHERE actor_id=${admin.userId} AND action='admin.view.forecast'`), '1')
     const real = await ok('GET', '/api/app/analysis/summary?dataSource=CGM', a.token); assert.equal(real.pointCount, 0)
   })
   await check('医生绑定与解绑后的即时行级授权', async () => {
@@ -93,7 +154,9 @@ try {
     const captcha = await ok('GET', '/api/common/captcha')
     const code = docker(['exec', redis, 'redis-cli', 'GET', 'auth:cap:' + captcha.captchaId])
     const login = await ok('POST', '/api/admin/auth/login', '', { username: 'acceptance_doctor', password: adminPassword, captchaId: captcha.captchaId, captchaCode: code })
+    doctorLogin = login
     assert.equal((await request('GET', `/api/admin/patients/${a.userId}`, login.token)).status, 403)
+    assert.equal((await request('GET', `/api/admin/analysis/patient/${a.userId}/forecast?dataSource=CGM`, login.token)).status, 403)
     await ok('PUT', `/api/admin/patients/${a.userId}/doctor`, admin.token, { doctorId: doctor.id })
     const bound = await ok('GET', '/api/admin/patients', login.token); assert.equal(Number(bound.total), 1)
     await ok('POST', '/api/app/glucose', a.token, { glucoseMmol: 6.2, measureType: 1 })
@@ -172,6 +235,21 @@ try {
     const before = modelCalls; await ask('rag'); assert.equal(modelCalls, before)
     providerMode = 'fail'; const fallback = await ask('fallback'); assert.equal(fallback.answerMode, 'RETRIEVAL_ONLY')
     providerMode = 'uncited'; const uncited = await ask('uncited'); assert.equal(uncited.answerMode, 'RETRIEVAL_ONLY'); providerMode = 'ok'
+  })
+  await check('SSE流式问答与管理端引用溯源及权限校验', async () => {
+    const sse = await requestSse('/api/app/qa/ask/stream', a.token, { sessionId, requestId: 'rag-stream', question: '血糖' })
+    assert.equal(sse.status, 200)
+    assert.ok(sse.events.some(e => e.event === 'delta' && e.data?.text), '流式接口应输出至少一个 delta 分片')
+    assert.ok(sse.done, '流式接口应以 done 事件结束')
+    assert.equal(sse.done.status, 'COMPLETED')
+    assert.equal(sse.done.answerMode, 'RAG')
+    assert.equal(sse.done.sources.length, 1)
+    assert.equal(sse.done.sources[0].sourceUrl, 'https://example.org/test')
+    const adminSources = await ok('GET', `/api/admin/qa/messages/${sse.done.messageId}/sources`, admin.token)
+    assert.equal(adminSources.length, 1)
+    assert.ok(adminSources[0].excerpt)
+    assert.equal(adminSources[0].sourceUrl, 'https://example.org/test')
+    assert.equal((await request('GET', `/api/admin/qa/messages/${sse.done.messageId}/sources`, doctorLogin.token)).status, 403)
   })
   await check('问答同请求并发只调用一次模型与会话删除清理', async () => {
     providerMode = 'slow'; const before = modelCalls

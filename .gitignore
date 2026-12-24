@@ -15,17 +15,20 @@ glucose-system/backend/.runtime/
 # Generated local acceptance reports and snapshots
 glucose-system/tests/.artifacts/
 
-# Disposable UI acceptance environments
-.impeccable/review/compile/
-.impeccable/review/compile2/
-.impeccable/review/miniapp-tourist/
-.impeccable/review/wxml-test.js
+# Disposable UI acceptance environments and review screenshots
+.impeccable/review/
 
-# Machine-specific WeChat developer tool settings
+# Machine-specific WeChat developer tool and CloudBase settings
 glucose-system/patient-miniapp/project.private.config.json
+glucose-system/patient-miniapp/.cloudbase/
 
 # Local environment credentials
 .env
 .env.*
+.env.local
 !.env.example
 !.env.*.example
+application-local.yml
+**/application-local.yml
+!application-local.yml.example
+!**/application-local.yml.example

@@ -1,7 +1,15 @@
 # 生产/部署环境:所有敏感值必须由部署环境运行时注入,不提供默认值。
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 app:
   security:
     jwt-secret: ${JWT_SECRET}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   wx:
     allow-mock: false
 spring:

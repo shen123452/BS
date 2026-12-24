@@ -1,10 +1,12 @@
 // Isolated visual fixtures: intercepts API calls; never writes business data.
 import fs from 'node:fs/promises'
 const phase = process.argv[2] || 'before'
-const base = process.env.REVIEW_BASE || 'http://127.0.0.1:5174'
+const adminPort = process.env.ADMIN_PORT || '5174'
+const base = process.env.REVIEW_BASE || `http://127.0.0.1:${adminPort}`
+const cdpBase = process.env.CHROME_CDP_URL || 'http://127.0.0.1:9223'
 const out = new URL('./.artifacts/ui-review-2026-10-24/', import.meta.url)
 await fs.mkdir(out, { recursive: true })
-const target = await (await fetch('http://127.0.0.1:9223/json/new?about:blank', { method: 'PUT' })).json()
+const target = await (await fetch(cdpBase + '/json/new?about:blank', { method: 'PUT' })).json()
 const ws = new WebSocket(target.webSocketDebuggerUrl)
 await new Promise(resolve => ws.addEventListener('open', resolve, { once: true }))
 let seq = 0
@@ -14,7 +16,23 @@ const warnings = []
 const requestPaths = []
 const fixtures = [{ userId: 201, username: 'demo_201', realName: '演示患者甲', dataMode: 'DEMO', doctorName: '演示医生', doctorId: 101, status: 1, createdAt: '2026-10-20 09:00:00' }, { userId: 202, username: 'demo_202', realName: '演示患者乙', dataMode: 'DEMO', status: 1, createdAt: '2026-10-21 10:20:00' }]
 let mode = 'filled'
-const summary = { metricStatus: 'DESCRIPTIVE_ONLY', reasonCodes: ['LOW_COVERAGE'], pointCount: 60, avgGlucose: 6.4, minGlucose: 4.2, maxGlucose: 9.8, sd: 1.1, cv: 17.2, dataAdequacy: .42 }
+const summary = { metricStatus: 'DESCRIPTIVE_ONLY', reasonCodes: ['LOW_COVERAGE'], pointCount: 60, avgGlucose: 6.4, minGlucose: 4.2, maxGlucose: 9.8, sd: 1.1, cv: 17.2, dataAdequacy: .42, targetLow: 3.9, targetHigh: 10.0 }
+const forecastMock = {
+  dataSource: 'CGM', dataKind: 'DEMO', startDate: '2026-10-10', endDate: '2026-10-24', status: 'READY', reasonCodes: [],
+  modelName: '阻尼 Holt 双指数平滑 (α=0.45, β=0.25, φ=0.85)', stepMinutes: 5, horizonMinutes: 60, usedPoints: 16,
+  baseTime: '2026-10-23 23:55:00', stale: true, isHistoricalWindow: true, severe: false,
+  latestGlucose: 7.2, pred30Min: 7.5, pred60Min: 7.8, trendDirection: 'RISING', riskLevel: 'IN_RANGE',
+  mae: 0.18, rmse: 0.24, targetLow: 3.9, targetHigh: 10.0,
+  history: [{ time: '2026-10-23 23:45:00', value: 7.0 }, { time: '2026-10-23 23:50:00', value: 7.1 }, { time: '2026-10-23 23:55:00', value: 7.2 }],
+  predictions: [{ time: '2026-10-24 00:25:00', offsetMinutes: 30, predicted: 7.5, lower: 6.8, upper: 8.2 }, { time: '2026-10-24 00:55:00', offsetMinutes: 60, predicted: 7.8, lower: 6.9, upper: 8.7 }],
+  disclaimer: '基于近期连续 CGM 序列的阻尼双指数平滑（Holt）趋势推算，仅作趋势参考，不构成临床诊断或调药依据。',
+  dataRevision: 1, targetRevision: 1, algorithmVersion: 'v1.1'
+}
+const qaSourcesMock = [{
+  citationId: 'S1', docId: '1', chunkId: '101', title: '血糖基础概念', documentVersion: 1,
+  sourceTitle: 'NIDDK 中文摘录（隔离演示）', sourceVersion: '2026', score: 0.91,
+  excerpt: '血糖指血液中的葡萄糖浓度，反映测量时刻的血糖水平。', sourceUrl: 'https://example.org/basics'
+}]
 ws.addEventListener('message', async event => {
   const msg = JSON.parse(event.data)
   if (msg.id) { const p = pending.get(msg.id); if (p) { pending.delete(msg.id); msg.error ? p.reject(msg.error) : p.resolve(msg.result) } }
@@ -28,12 +46,16 @@ ws.addEventListener('message', async event => {
       await send('Fetch.fulfillRequest', { requestId, responseCode: 503, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify({ code: 50301, message: '隔离测试：服务暂时不可用' })).toString('base64') }); return
     }
     let data = { records: [], total: 0 }
-    if (url.pathname === '/api/admin/patients') data = { records: mode === 'empty' ? [] : fixtures, total: mode === 'empty' ? 0 : 2 }
+    if (url.pathname === '/api/admin/dashboard/overview') data = { activePatients: 2, recordsLast7Days: 60, pendingAlerts: 1, updatedAt: '2026-10-24 10:00:00' }
+    else if (url.pathname === '/api/admin/patients') data = { records: mode === 'empty' ? [] : fixtures, total: mode === 'empty' ? 0 : 2 }
     else if (url.pathname.startsWith('/api/admin/patients/') && url.pathname !== '/api/admin/patients/') data = { ...fixtures[0], cgmTargetLow: 3.9, cgmTargetHigh: 10, targetRevision: 1, dataRevision: 1 }
     else if (url.pathname === '/api/admin/users/doctors') data = { records: [{ id: '101', username: 'demo_doctor', realName: '演示医生', status: 1 }], total: 1 }
+    else if (/^\/api\/admin\/qa\/messages\/[^/]+\/sources$/.test(url.pathname)) data = qaSourcesMock
     else if (url.pathname.includes('/analysis/')) {
       if (url.pathname.endsWith('/daily')) data = []
       else if (url.pathname.endsWith('/trend')) data = { points: [{ time: '2026-10-20 08:00:00', value: 5.6 }, { time: '2026-10-20 08:05:00', value: 6.4 }, { time: '2026-10-20 10:00:00', value: 9.8 }], gaps: [{ start: '2026-10-20 08:05:00', end: '2026-10-20 10:00:00' }], totalPoints: 3, displayPoints: 3, dataSource: 'CGM' }
+      else if (url.pathname.endsWith('/agp')) data = { qualifiedSlotCount: 0, targetLow: 3.9, targetHigh: 10.0, slots: [] }
+      else if (url.pathname.endsWith('/forecast')) data = forecastMock
       else data = summary
     }
     else if (url.pathname.endsWith('/captcha')) data = { captchaId: 'visual-only', image: 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="104" height="40"><rect width="104" height="40" fill="#eef3f1"/><text x="14" y="27" font-size="23" fill="#24565a">DEMO</text></svg>').toString('base64') }

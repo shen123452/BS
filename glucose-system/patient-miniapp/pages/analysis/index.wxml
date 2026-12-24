@@ -22,7 +22,7 @@
     <block wx:elif="{{summary}}">
       <view wx:if="{{summary.pointCount === 0}}" class="empty-state">
         <view class="empty-badge">
-          <image class="empty-icon" src="/assets/icons/analysis-empty.svg" mode="aspectFit" aria-hidden="true" />
+          <image class="empty-icon" src="/assets/icons/analysis-empty.png" mode="aspectFit" aria-hidden="true" />
         </view>
         <view class="empty-scope">近 {{days}} 天 · {{dataSource === 'SMBG' ? '指尖血糖' : '连续监测'}} · {{summary.startDate}} 起，不含今日</view>
         <view class="empty-title">这段时间还没有{{dataSource === 'SMBG' ? '指尖血糖' : '连续监测'}}记录</view>
@@ -37,6 +37,7 @@
             <view class="tag {{statusTag[0]}}">{{statusTag[1]}}</view>
             <view class="status-scope">近 {{days}} 天 · {{summary.startDate}} 起（不含今日）</view>
           </view>
+          <view wx:if="{{plainSummary}}" class="plain-summary">{{plainSummary}}</view>
           <view wx:if="{{reasons.length}}" class="status-reasons">
             <view wx:for="{{reasons}}" wx:key="*this" class="status-reason">· {{item}}</view>
           </view>
@@ -49,7 +50,12 @@
           </view>
           <canvas wx:if="{{trend.points.length}}" type="2d" id="glucose-trend" class="glucose-trend" aria-label="血糖趋势图，详细数值见每日概览和记录列表" />
           <view wx:else class="muted">暂无可展示的趋势点</view>
-          <view class="report-note">{{dataSource === 'CGM' ? '缺测区间断开显示。' : '手工测量以独立点展示，不推断全天变化。'}} 展示 {{trend.displayPoints}} / {{trend.totalPoints}} 个点；统计使用全部有效记录。</view>
+          <view class="trend-legend" wx:if="{{trend.points.length}}">
+            <text wx:if="{{dataSource === 'CGM' && summary.targetLow != null && summary.targetHigh != null}}">绿带为目标 {{summary.targetLow}}–{{summary.targetHigh}}</text>
+            <text wx:if="{{dataSource === 'CGM'}}">灰区为缺测断开</text>
+            <text wx:else>独立点位展示（红/橙为偏低或偏高点）</text>
+          </view>
+          <view class="report-note">{{dataSource === 'CGM' ? '缺测区间断开显示，不补造数据。' : '手工测量以独立点展示，不推断全天变化。'}} 展示 {{trend.displayPoints}} / {{trend.totalPoints}} 个点；统计使用全部有效记录。</view>
         </view>
 
         <view class="metric-table">
@@ -57,21 +63,13 @@
             <view class="metric-label">平均值</view>
             <view class="metric-reading"><text class="mono-num">{{summary.avgGlucose === null ? '—' : summary.avgGlucose}}</text><text class="unit">mmol/L</text></view>
           </view>
-          <view wx:if="{{summary.tir != null}}" class="metric-line compact-highlight">
-            <view class="metric-label">目标内时间 TIR</view>
-            <view class="metric-reading"><text class="mono-num">{{summary.tir}}%</text></view>
-          </view>
-          <view wx:if="{{summary.gmi != null}}" class="metric-line">
-            <view class="metric-label">GMI 估算</view>
-            <view class="metric-reading"><text class="mono-num">{{summary.gmi}}%</text></view>
-          </view>
           <view class="metric-line">
             <view class="metric-label">最高 / 最低</view>
             <view class="metric-reading"><text class="mono-num">{{summary.maxGlucose === null ? '—' : summary.maxGlucose}}</text><text class="metric-sep">/</text><text class="mono-num">{{summary.minGlucose === null ? '—' : summary.minGlucose}}</text><text class="unit">mmol/L</text></view>
             <view class="metric-sub">{{summary.maxAt}} / {{summary.minAt}}</view>
           </view>
           <view class="metric-line">
-            <view class="metric-label">波动程度（SD）</view>
+            <view class="metric-label">波动幅度（SD）</view>
             <view class="metric-reading"><text class="mono-num">{{summary.sd === null ? '样本不足' : summary.sd}}</text><text wx:if="{{summary.sd !== null}}" class="unit">mmol/L</text></view>
           </view>
           <view class="metric-line">
@@ -80,7 +78,7 @@
           </view>
         </view>
 
-        <view wx:if="{{summary.measurementInRangeRate !== null}}" class="report-section">
+        <view wx:if="{{summary.measurementInRangeRate !== null && summary.measurementInRangeRate !== undefined}}" class="report-section">
           <view class="report-heading">
             <view class="report-title">测量达标率</view>
             <view class="report-unit">按测量类型目标</view>
@@ -89,7 +87,7 @@
           <view class="report-note">{{summary.inTargetCount}} 次符合目标 / {{summary.eligiblePointCount}} 次有目标的测量；另有 {{summary.unconfiguredTargetCount}} 次未设置对应类型目标，未计入。这是测量样本统计，不能代表全天处于目标范围的时间占比。</view>
         </view>
 
-        <view wx:if="{{summary.tir !== null}}" class="report-section">
+        <view wx:if="{{summary.tir !== null && summary.tir !== undefined}}" class="report-section">
           <view class="report-heading">
             <view class="report-title">目标范围内时间（TIR）</view>
             <view class="report-unit">目标 {{summary.targetLow}}–{{summary.targetHigh}} mmol/L</view>
@@ -106,6 +104,52 @@
             <view class="legend-item"><view class="legend-dot dot-tbr" /><text>低于目标 {{summary.tbr}}%</text></view>
           </view>
           <view class="report-note">数据充分性 {{adequacyPct}}%，有效监测 {{validHours}} 小时。</view>
+        </view>
+
+        <view wx:if="{{dataSource === 'CGM'}}" class="report-section forecast-block">
+          <view class="report-heading">
+            <view class="report-title">短期趋势推算</view>
+            <view class="report-unit">30 / 60 分钟</view>
+          </view>
+          <view wx:if="{{forecastLoading}}" class="muted">正在计算短期趋势推算…</view>
+          <view wx:elif="{{forecastError}}">
+            <view class="form-error">{{forecastError}}</view>
+            <button class="btn-plain mt" bindtap="retryForecast">重试推算</button>
+          </view>
+          <block wx:elif="{{forecast && forecast.status === 'READY'}}">
+            <view class="forecast-tags">
+              <view wx:if="{{forecastWindowTag}}" class="tag {{forecastWindowClass}}">{{forecastWindowTag}}</view>
+              <view wx:if="{{forecastTrendText}}" class="tag tag-info">{{forecastTrendText}}</view>
+              <view wx:if="{{forecastRiskTag.length}}" class="tag {{forecastRiskTag[0]}}">{{forecastRiskTag[1]}}</view>
+            </view>
+            <view wx:if="{{forecastBaseTime}}" class="forecast-base-meta mono-num">
+              推算基准时间：{{forecastBaseTime}}{{forecast.isHistoricalWindow ? '（历史区间末尾，非当前实时）' : (forecast.stale ? '（距今超过 2 小时，仅供参考）' : '')}}
+            </view>
+            <view class="forecast-grid">
+              <view class="forecast-cell">
+                <view class="forecast-cell-label">基准值</view>
+                <view class="forecast-cell-val mono-num">{{forecast.latestGlucose}}<text class="forecast-unit">mmol/L</text></view>
+              </view>
+              <view class="forecast-cell">
+                <view class="forecast-cell-label">+30 分钟</view>
+                <view class="forecast-cell-val forecast-val-primary mono-num">{{forecast.pred30Min}}<text class="forecast-unit">mmol/L</text></view>
+                <view wx:if="{{forecastRange30}}" class="forecast-ci mono-num">区间 {{forecastRange30}}</view>
+              </view>
+              <view class="forecast-cell">
+                <view class="forecast-cell-label">+60 分钟</view>
+                <view class="forecast-cell-val forecast-val-primary mono-num">{{forecast.pred60Min}}<text class="forecast-unit">mmol/L</text></view>
+                <view wx:if="{{forecastRange60}}" class="forecast-ci mono-num">区间 {{forecastRange60}}</view>
+              </view>
+            </view>
+            <canvas wx:if="{{forecast.predictions && forecast.predictions.length}}" type="2d" id="forecast-chart" class="forecast-chart" aria-label="近期实测与未来60分钟趋势推算曲线及95%预测区间" />
+            <view class="forecast-legend">
+              <text>实线：近期实测</text>
+              <text>虚线：推算趋势</text>
+              <text>浅蓝带：95% 区间</text>
+            </view>
+            <view class="report-note">{{forecastNoteText}}</view>
+          </block>
+          <view wx:elif="{{forecast}}" class="report-note">需要尾部连续至少 8 个无缺测（间隔 ≤ 30 分钟）的 CGM 点才可推算，当前数据暂不满足条件。</view>
         </view>
 
         <view wx:if="{{dataSource === 'CGM'}}" class="report-section">
@@ -126,7 +170,7 @@
                   <picker range="{{agpTimes}}" value="{{selectedAgpIndex}}" bindchange="selectAgp">
                     <view class="agp-time">
                       <text>{{agpTimes[selectedAgpIndex]}} 起的半小时</text>
-                      <image class="picker-chevron" src="/assets/icons/chevron-right.svg" mode="aspectFit" aria-hidden="true" />
+                      <image class="picker-chevron" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
                     </view>
                   </picker>
                 </view>

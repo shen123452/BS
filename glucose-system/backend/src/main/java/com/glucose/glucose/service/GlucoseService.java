@@ -3,6 +3,7 @@ package com.glucose.glucose.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.glucose.alert.service.AlertService;
+import com.glucose.analysis.service.AnalysisService;
 import com.glucose.common.api.ErrorCode;
 import com.glucose.common.api.PageResult;
 import com.glucose.common.enums.Codes;
@@ -10,12 +11,11 @@ import com.glucose.common.enums.MeasureType;
 import com.glucose.common.exception.BusinessException;
 import com.glucose.glucose.entity.GlucoseRecord;
 import com.glucose.glucose.mapper.GlucoseRecordMapper;
-import com.glucose.patient.entity.PatientProfile;
 import com.glucose.patient.mapper.PatientProfileMapper;
 import com.glucose.security.LoginUser;
 import com.glucose.system.service.AuditService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,13 +40,31 @@ import java.util.zip.ZipOutputStream;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class GlucoseService {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final GlucoseRecordMapper recordMapper;
     private final PatientProfileMapper profileMapper;
     private final AlertService alertService;
     private final AuditService auditService;
+    private final AnalysisService analysisService;
+
+    @Autowired
+    public GlucoseService(GlucoseRecordMapper recordMapper, PatientProfileMapper profileMapper,
+                          AlertService alertService, AuditService auditService,
+                          AnalysisService analysisService) {
+        this.recordMapper = recordMapper;
+        this.profileMapper = profileMapper;
+        this.alertService = alertService;
+        this.auditService = auditService;
+        this.analysisService = analysisService;
+    }
+
+    public GlucoseService(GlucoseRecordMapper recordMapper, PatientProfileMapper profileMapper,
+                          AlertService alertService, AuditService auditService) {
+        this(recordMapper, profileMapper, alertService, auditService, null);
+    }
 
     public record ManualReq(String measuredAt, BigDecimal glucoseMmol, Integer measureType, String note) {
     }
@@ -69,7 +88,7 @@ public class GlucoseService {
 
     public static LocalDateTime parseTime(String time) {
         if (time == null || time.isBlank()) {
-            return LocalDateTime.now().withNano(0);
+            return LocalDateTime.now(ZONE).withNano(0);
         }
         try {
             return LocalDateTime.parse(time, com.glucose.config.JacksonConfig.DATETIME);
@@ -87,7 +106,7 @@ public class GlucoseService {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "请选择有效的测量类型");
         }
         LocalDateTime measuredAt = parseTime(req.measuredAt());
-        if (measuredAt.isAfter(LocalDateTime.now().plusMinutes(5))) {
+        if (measuredAt.isAfter(LocalDateTime.now(ZONE).plusMinutes(5))) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "测量时间不能超过当前时间 5 分钟");
         }
         String dataKind = kindOf(user);
@@ -109,7 +128,7 @@ public class GlucoseService {
         } catch (DuplicateKeyException e) {
             throw new BusinessException(ErrorCode.DUPLICATE_RECORD, "该时间已有同来源有效记录");
         }
-        afterDataChange(patientId, dataKind);
+        afterDataChange(patientId, dataKind, measuredAt, measuredAt);
         auditService.record(patientId, "glucose.manual.add", "glucose_record",
                 String.valueOf(record.getId()), "手工录入 SMBG 记录", null);
         return toVO(record);
@@ -119,12 +138,13 @@ public class GlucoseService {
     public RecordVO updateManual(LoginUser user, long id, ManualReq req) {
         profileMapper.requireLock(user.userId());
         GlucoseRecord record = requireOwnSmbg(user, id);
+        LocalDateTime oldMeasuredAt = record.getMeasuredAt();
         validateGlucose(req.glucoseMmol());
         if (!MeasureType.isValid(req.measureType())) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "请选择有效的测量类型");
         }
         LocalDateTime measuredAt = parseTime(req.measuredAt());
-        if (measuredAt.isAfter(LocalDateTime.now().plusMinutes(5))) {
+        if (measuredAt.isAfter(LocalDateTime.now(ZONE).plusMinutes(5))) {
             throw new BusinessException(ErrorCode.PARAM_ERROR, "测量时间不能超过当前时间 5 分钟");
         }
         record.setMeasuredAt(measuredAt);
@@ -138,7 +158,9 @@ public class GlucoseService {
         } catch (DuplicateKeyException e) {
             throw new BusinessException(ErrorCode.DUPLICATE_RECORD, "该时间已有同来源有效记录");
         }
-        afterDataChange(user.userId(), record.getDataKind());
+        afterDataChange(user.userId(), record.getDataKind(), oldMeasuredAt, measuredAt);
+        auditService.record(user.userId(), "glucose.manual.update", "glucose_record",
+                String.valueOf(id), "修改本人 SMBG 记录", null);
         return toVO(record);
     }
 
@@ -147,18 +169,18 @@ public class GlucoseService {
         profileMapper.requireLock(user.userId());
         GlucoseRecord record = requireOwnSmbg(user, id);
         recordMapper.deleteById(record.getId());
-        afterDataChange(user.userId(), record.getDataKind());
+        afterDataChange(user.userId(), record.getDataKind(), record.getMeasuredAt(), record.getMeasuredAt());
         auditService.record(user.userId(), "glucose.manual.delete", "glucose_record",
                 String.valueOf(id), "删除本人 SMBG 记录", null);
     }
 
-    /** 记录变化后:重算事件 + 数据版本递增(缓存随 dataRevision 失效)。 */
-    private void afterDataChange(long patientId, String dataKind) {
-        alertService.recomputeAfterChange(patientId, Codes.SOURCE_SMBG, dataKind, false);
-        PatientProfile profile = profileMapper.selectOne(Wrappers.<PatientProfile>lambdaQuery()
-                .eq(PatientProfile::getUserId, patientId));
-        if (profile != null) {
-            profileMapper.bumpDataRevision(patientId);
+    /** 记录变化后:受控窗口重算事件 + 数据版本递增(缓存随 dataRevision 与版本缓存失效)。 */
+    private void afterDataChange(long patientId, String dataKind,
+                                 LocalDateTime affectedStart, LocalDateTime affectedEnd) {
+        alertService.recomputeAfterChange(patientId, Codes.SOURCE_SMBG, dataKind, false, affectedStart, affectedEnd);
+        profileMapper.bumpDataRevision(patientId);
+        if (analysisService != null) {
+            analysisService.evictPatientCache(patientId);
         }
     }
 
@@ -417,7 +439,7 @@ public class GlucoseService {
                     .eq(GlucoseRecord::getDataKind, dataKind)
                     .orderByDesc(GlucoseRecord::getMeasuredAt)
                     .last("LIMIT 1"));
-            LocalDateTime dayStart = LocalDate.now().atStartOfDay();
+            LocalDateTime dayStart = LocalDate.now(ZONE).atStartOfDay();
             List<GlucoseRecord> today = recordMapper.selectList(Wrappers.<GlucoseRecord>lambdaQuery()
                     .eq(GlucoseRecord::getPatientId, patientId)
                     .eq(GlucoseRecord::getDataSource, source)
@@ -443,6 +465,6 @@ public class GlucoseService {
 
     /** 判断测量时间是否为补录(>15 分钟前),供导入与生成器标记历史事件。 */
     public static boolean isBackfilled(LocalDateTime measuredAt) {
-        return Duration.between(measuredAt, LocalDateTime.now()).toMinutes() > 15;
+        return Duration.between(measuredAt, LocalDateTime.now(ZONE)).toMinutes() > 15;
     }
 }

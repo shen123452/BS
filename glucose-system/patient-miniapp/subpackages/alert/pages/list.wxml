@@ -16,18 +16,24 @@
   <view wx:for="{{list}}" wx:key="id" class="alert-row {{item.level === 3 ? 'alert-severe' : ''}}">
     <view class="alert-head">
       <view class="alert-direction">{{item.directionText}}</view>
-      <view class="alert-time">{{item.startAt}}</view>
+      <view class="alert-time mono-num">{{item.startAt}}</view>
     </view>
     <view class="alert-message">{{item.message}}</view>
     <view class="alert-meta">{{item.eventText}} · 共 {{item.sampleCount}} 个采样点</view>
-    <view class="alert-meta">{{item.handledText}}</view>
+    <view class="alert-meta {{item.handleStatus === 'HANDLED' ? 'alert-handled' : ''}}">{{item.handledText}}</view>
     <view class="alert-tags">
       <view class="tag {{item.dataSource === 'CGM' ? 'tag-info' : 'tag-real'}}">{{item.dataSource}}</view>
       <view wx:if="{{item.isHistorical === 1}}" class="tag tag-demo">历史数据</view>
       <view class="tag {{item.dataKind === 'DEMO' ? 'tag-demo' : 'tag-info'}}">{{item.dataKind === 'DEMO' ? '演示数据' : (item.dataKind === 'REAL' ? '真实数据' : '性质未标注')}}</view>
       <view class="tag {{item.unread ? 'tag-warn' : 'tag-success'}}">{{item.unread ? '患者未读' : '患者已读'}}</view>
     </view>
-    <button wx:if="{{item.unread}}" class="btn-plain read-button" disabled="{{readingId}}" loading="{{readingId === item.id}}" data-id="{{item.id}}" bindtap="markRead">确认已查看</button>
+    <view class="alert-actions">
+      <button wx:if="{{item.unread}}" class="btn-plain read-button" disabled="{{readingId}}" loading="{{readingId === item.id}}" data-id="{{item.id}}" bindtap="markRead">确认已查看</button>
+      <button class="text-button ask-button" bindtap="goQa">去问答咨询</button>
+    </view>
     <view wx:if="{{item.level === 3}}" class="severe-note">读数明显异常，请及时寻求专业医疗帮助</view>
   </view>
+
+  <button wx:if="{{hasMore && !loading}}" class="btn-plain mt" disabled="{{loadingMore}}" bindtap="loadMore">{{loadingMore ? '正在加载…' : '加载更多预警'}}</button>
+  <view wx:if="{{!hasMore && list.length && !loading}}" class="page-footnote">已显示全部 {{total || list.length}} 条预警</view>
 </view>

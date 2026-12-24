@@ -76,7 +76,7 @@ class XlsxExportTest {
     }
 
     @Test
-    void workbookCanBeWrittenForSpreadsheetRoundTrip() throws Exception {
+    void workbookCanBeWrittenForSpreadsheetRoundTrip(@org.junit.jupiter.api.io.TempDir Path tempDir) throws Exception {
         GlucoseRecord record = new GlucoseRecord();
         record.setMeasuredAt(LocalDateTime.of(2026, 10, 30, 7, 42));
         record.setGlucoseMmol(new BigDecimal("6.4"));
@@ -90,7 +90,7 @@ class XlsxExportTest {
 
         byte[] workbook = service.exportXlsx(201L, "CGM",
                 LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31));
-        Path output = Path.of("target", "xlsx-export-test.xlsx");
+        Path output = tempDir.resolve("xlsx-export-test.xlsx");
         Files.write(output, workbook);
         assertTrue(Files.size(output) > 500);
     }

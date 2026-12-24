@@ -61,21 +61,28 @@ class DataConsistencyTest {
         var batches = mock(GlucoseImportBatchMapper.class); var props = new AppProperties(); props.getImportCfg().setTempDir(temp.toString());
         when(batches.insert(any(GlucoseImportBatch.class))).thenAnswer(inv -> { GlucoseImportBatch b = inv.getArgument(0); b.setId(1L); return 1; });
         var service = new CgmImportService(batches, mock(GlucoseRecordMapper.class), mock(PatientProfileMapper.class), mock(AlertService.class), mock(AuditService.class), props, new ObjectMapper());
-        String csv = "measured_at,glucose_mmol\n2026-01-01 08:00:00,100\n2099-01-01 08:00:00,6.0\n2026-02-30 08:00:00,6.0\n";
+        String csv = "measured_at,glucose_mmol\n2026-01-01 08:00:00,100\n2099-01-01 08:00:00,6.0\n2026-02-30 08:00:00,6.0\n\n";
         var file = new MockMultipartFile("file", "test.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
         var result = service.preview(new LoginUser(201L, "patient", "PATIENT", "REAL", 0L, "jti"), file, "req");
-        assertEquals(3, result.errorRows()); assertEquals(0, result.validRows()); assertEquals(3, result.errors().size());
+        assertEquals(3, result.totalRows()); assertEquals(3, result.errorRows()); assertEquals(0, result.validRows());
+        assertEquals("REJECTED", result.status()); assertEquals(3, result.errors().size());
     }
     private PatientProfile profile() { var p = new PatientProfile(); p.setId(1L); p.setUserId(201L); p.setTargetRevision(1L); p.setCgmTargetLow(new BigDecimal("3.9")); p.setCgmTargetHigh(new BigDecimal("10.0")); return p; }
-    @Test void privacyOnlySubmissionIsPersistedAndStaleTargetVersionRejected() {
+    @Test void privacyOnlySubmissionIsPersistedWithoutBumpingTargetRevisionAndStaleVersionRejected() {
         var mapper = mock(PatientProfileMapper.class); var p = profile(); when(mapper.requireLock(201)).thenReturn(p); when(mapper.selectOne(any())).thenReturn(p);
         var rules = mock(GlucoseTargetRuleMapper.class); when(rules.selectList(any())).thenReturn(List.of());
+        var audit = mock(AuditService.class);
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(new LoginUser(201L,"patient","PATIENT","REAL",0L,"jti"), "token", List.of()));
-        var controller = new AppProfileController(mock(SysUserMapper.class), mapper, rules, mock(AuditService.class), null, null, null);
+        var controller = new AppProfileController(mock(SysUserMapper.class), mapper, rules, audit, null, null, null);
         var req = new AppProfileController.TargetsReq(); req.setTargetRevision(1L); req.setPrivacyVersion("privacy-v1");
         controller.updateTargets(req);
-        assertEquals("privacy-v1", p.getPrivacyVersion()); assertNotNull(p.getPrivacyAcceptedAt()); verify(mapper).updateById(p); assertEquals(2L, p.getTargetRevision());
-        assertEquals(ErrorCode.VERSION_CONFLICT, assertThrows(BusinessException.class, () -> controller.updateTargets(req)).getErrorCode());
+        assertEquals("privacy-v1", p.getPrivacyVersion()); assertNotNull(p.getPrivacyAcceptedAt());
+        verify(mapper).updateById(p);
+        assertEquals(1L, p.getTargetRevision(), "privacy-only update must not bump targetRevision or bust analysis cache");
+        verify(audit).record(eq(201L), eq("privacy.accept"), eq("patient_profile"), eq("201"), anyString(), isNull());
+        verify(audit, never()).record(anyLong(), eq("target.update"), anyString(), anyString(), anyString(), any());
+        var stale = new AppProfileController.TargetsReq(); stale.setTargetRevision(0L); stale.setPrivacyVersion("privacy-v1");
+        assertEquals(ErrorCode.VERSION_CONFLICT, assertThrows(BusinessException.class, () -> controller.updateTargets(stale)).getErrorCode());
     }
     @Test void targetRequestValidatesNestedTypesAndLimits() {
         try (var factory = Validation.buildDefaultValidatorFactory()) {

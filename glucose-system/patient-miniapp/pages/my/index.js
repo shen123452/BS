@@ -25,6 +25,8 @@ Page({
     accountId: '—',
     phoneLabel: '未绑定手机号',
     hasPhone: false,
+    doctorLabel: '暂未绑定',
+    hasDoctor: false,
     profileSummary: '去补充',
     targetSummaryText: '去设置',
     privacyDateText: '查看说明',
@@ -47,6 +49,7 @@ Page({
       if (version !== this._loadVersion) return
       const realName = String(profile.realName || '').trim()
       const phone = String(profile.phone || '').trim()
+      const doctorName = String(profile.doctorName || '').trim()
       const diabetesType = String(profile.diabetesType || '').trim()
       const targetSummaryText = targets
         ? targets.cgmTargetLow + '–' + targets.cgmTargetHigh + ' mmol/L'
@@ -59,6 +62,8 @@ Page({
         accountId: profile.userId || wx.getStorageSync('userId') || '—',
         phoneLabel: maskPhone(phone),
         hasPhone: !!phone,
+        doctorLabel: doctorName || '暂未绑定',
+        hasDoctor: !!doctorName,
         profileSummary: diabetesType || (realName || phone ? '已完善' : '去补充'),
         targetSummaryText,
         privacyDateText: formatDateOnly(profile.privacyAcceptedAt)
@@ -103,6 +108,9 @@ Page({
         if (!res.confirm) { this.setData({ accountBusy: false }); return }
         api.deleteAccount().then(() => {
           clearSession()
+          if (typeof wx !== 'undefined' && typeof wx.removeStorageSync === 'function') {
+            wx.removeStorageSync('mock_login_code')
+          }
           wx.showToast({ title: '已注销' })
           setTimeout(() => wx.reLaunch({ url: '/pages/login/index' }), 800)
         }).catch(e => this.setData({ errorMsg: e.message })).finally(() => this.setData({ accountBusy: false }))

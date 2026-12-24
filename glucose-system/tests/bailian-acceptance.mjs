@@ -2,6 +2,7 @@
 // Uses the backend's in-memory provider settings; never reads or saves a provider API key.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 const base = process.env.RUNTIME_BASE || 'http://127.0.0.1:8083'
@@ -20,7 +21,8 @@ async function api(method, path, token, body) {
 function pass(name, detail) { checks.push({ name, passed: true, detail }); console.log('PASS ' + name) }
 try {
   const captcha = await api('GET', '/api/common/captcha')
-  const redisPath = process.env.REDIS_CLI || 'D:/Redis-x64-5.0.14.1/redis-cli.exe'
+  const redisBin = process.env.REDIS_BIN || process.env.REDIS_SERVER
+  const redisPath = process.env.REDIS_CLI || (redisBin ? path.join(path.dirname(redisBin), 'redis-cli.exe') : 'D:/Redis-x64-5.0.14.1/redis-cli.exe')
   const redisEnv = { ...process.env }
   if (process.env.REDIS_PASSWORD) redisEnv.REDISCLI_AUTH = process.env.REDIS_PASSWORD
   const redis = spawnSync(redisPath, ['-h','127.0.0.1','-p',process.env.REDIS_PORT || '6379','--raw','GET','auth:cap:' + captcha.captchaId],

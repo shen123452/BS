@@ -46,7 +46,7 @@ public class KbAdminController {
         }
         Page<KbDocument> page = documentMapper.selectPage(new Page<>(pageNum, Math.min(pageSize, 100)), query);
         return Result.ok(PageResult.of(page.getTotal(), page.getCurrent(),
-                page.getRecords().stream().map(kbService::toVO).toList()));
+                kbService.toVOs(page.getRecords())));
     }
 
     @PostMapping("/documents")

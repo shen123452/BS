@@ -6,10 +6,20 @@
         <text class="mode-badge {{dataMode === 'DEMO' ? 'mode-demo' : 'mode-real'}}">{{dataMode === 'DEMO' ? '演示数据' : '真实数据'}}</text>
       </view>
       <view class="alert-pill {{overview && overview.unreadAlerts > 0 ? 'alert-pill-active' : ''}}" hover-class="pill-hover" bindtap="goAlerts" role="button" aria-label="查看异常提醒">
-        <image class="alert-icon" src="/assets/icons/menu-alert.svg" mode="aspectFit" aria-hidden="true" />
+        <image class="alert-icon" src="/assets/icons/menu-alert.png" mode="aspectFit" aria-hidden="true" />
         <text class="alert-label">提醒</text>
         <text class="alert-count mono-num">{{overview.unreadAlerts || 0}}</text>
       </view>
+    </view>
+
+    <view wx:if="{{hasNewDoctorReply}}" class="doctor-reply-banner" hover-class="card-hover" bindtap="goQa" role="button">
+      <view class="reply-dot" />
+      <view class="reply-banner-body">
+        <text class="reply-banner-title">医生有新回复</text>
+        <text wx:if="{{latestDoctorReplyText}}" class="reply-banner-time mono-num">{{latestDoctorReplyText}}</text>
+      </view>
+      <text class="reply-banner-cta">去查看</text>
+      <image class="mini-chevron" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
     </view>
 
     <view class="reading-card">
@@ -23,23 +33,25 @@
             <text class="reading-caption">最近测量</text>
             <view class="reading-link">
               <text>记录列表</text>
-              <image class="mini-chevron" src="/assets/icons/chevron-right.svg" mode="aspectFit" aria-hidden="true" />
+              <image class="mini-chevron" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
             </view>
           </view>
 
           <view class="reading-number">
-            <text wx:if="{{item.latest}}" class="number mono-num">{{item.latest.glucoseMmol}}</text>
+            <text wx:if="{{item.latest}}" class="number mono-num {{item.riskClass}}">{{item.latest.glucoseMmol}}</text>
             <text wx:else class="number-empty mono-num">--.-</text>
             <text class="unit">mmol/L</text>
+            <text wx:if="{{item.latest && item.riskLabel}}" class="tag reading-risk-tag {{item.riskTagClass}}">{{item.riskLabel}}</text>
           </view>
 
           <view class="reading-meta">
-            <text class="reading-time">{{item.latest ? item.latest.measuredAt : item.empty}}</text>
+            <text class="reading-time mono-num">{{item.latestTimeText || (item.latest ? item.latest.measuredAt : item.empty)}}</text>
             <text wx:if="{{item.latest && item.latest.measureTypeLabel}}" class="measure-pill">{{item.latest.measureTypeLabel}}</text>
           </view>
 
           <view class="reading-footer">
             <text class="today-count-pill">今日{{item.label}} <text class="mono-num">{{item.todayCount || 0}}</text> 条</text>
+            <text wx:if="{{item.todayCount > 0 && item.todayAvg != null}}" class="today-stats-text mono-num">均 {{item.todayAvg}} · {{item.todayMin}}–{{item.todayMax}}</text>
           </view>
           <view wx:if="{{item.sparseTip}}" class="reading-tip">手工测量次数有限，不能代表全天变化。</view>
         </view>
@@ -48,11 +60,11 @@
 
     <view class="quick-actions">
       <button class="btn-primary action-record" bindtap="goRecord">
-        <image class="action-icon" src="/assets/icons/home-plus.svg" mode="aspectFit" aria-hidden="true" />
+        <image class="action-icon" src="/assets/icons/home-plus.png" mode="aspectFit" aria-hidden="true" />
         <text>记录血糖</text>
       </button>
       <button class="btn-plain action-import" bindtap="goImport">
-        <image class="action-icon" src="/assets/icons/home-upload.svg" mode="aspectFit" aria-hidden="true" />
+        <image class="action-icon" src="/assets/icons/home-upload.png" mode="aspectFit" aria-hidden="true" />
         <text>导入数据</text>
       </button>
     </view>
@@ -71,12 +83,12 @@
       <view class="section-card" hover-class="card-hover" bindtap="goMedication" role="button">
         <view class="section-head">
           <view class="section-title-group">
-            <image class="section-icon" src="/assets/icons/menu-medication.svg" mode="aspectFit" aria-hidden="true" />
+            <image class="section-icon" src="/assets/icons/menu-medication.png" mode="aspectFit" aria-hidden="true" />
             <text class="section-title">今日用药</text>
           </view>
           <view class="section-action">
             <text>{{medication && medication.records.length ? '去记录' : '管理计划'}}</text>
-            <image class="mini-chevron" src="/assets/icons/chevron-right.svg" mode="aspectFit" aria-hidden="true" />
+            <image class="mini-chevron" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
           </view>
         </view>
 
@@ -94,12 +106,12 @@
       <view class="section-card" hover-class="card-hover" bindtap="goAnalysis" role="button">
         <view class="section-head">
           <view class="section-title-group">
-            <image class="section-icon" src="/assets/icons/home-chart.svg" mode="aspectFit" aria-hidden="true" />
+            <image class="section-icon" src="/assets/icons/home-chart.png" mode="aspectFit" aria-hidden="true" />
             <text class="section-title">今日记录概览</text>
           </view>
           <view class="section-action">
             <text>查看分析</text>
-            <image class="mini-chevron" src="/assets/icons/chevron-right.svg" mode="aspectFit" aria-hidden="true" />
+            <image class="mini-chevron" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
           </view>
         </view>
 
@@ -110,6 +122,7 @@
               <text class="tile-num mono-num">{{item.todayCount || 0}}</text>
               <text class="tile-unit">条</text>
             </view>
+            <view wx:if="{{item.todayCount > 0 && item.todayAvg != null}}" class="tile-sub mono-num">均值 {{item.todayAvg}}</view>
           </view>
         </view>
         <view class="section-footnote">今日合计 {{todayCount || 0}} 条 · 支持 7 / 14 / 30 天趋势分析</view>

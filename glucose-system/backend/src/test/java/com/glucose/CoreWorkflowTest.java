@@ -238,4 +238,42 @@ class CoreWorkflowTest {
         assertThrows(BusinessException.class, () -> service.pageRecords(1, null, null, null, 1, -1));
         verify(records, times(1)).selectPage(any(Page.class), any(Wrapper.class));
     }
+
+    @Test void smbgSummaryHidesCgmTargetsAndTrendDownsamplePreservesMetadataAnd5MinGridCapsCoverage() {
+        var start = LocalDate.of(2026, 12, 1);
+        var end = start.plusDays(14);
+        var smbgPts = List.of(new com.glucose.analysis.algorithm.GlucoseStatistics.Point(
+                start.atTime(8, 0), new BigDecimal("6.2"), 1));
+        var smbgSummary = com.glucose.analysis.algorithm.GlucoseStatistics.summarize(
+                "SMBG", "REAL", smbgPts, start, end, new BigDecimal("3.9"), new BigDecimal("10.0"), List.of(), 1, 1);
+        assertNull(smbgSummary.targetLow());
+        assertNull(smbgSummary.targetHigh());
+
+        // 1 分钟高频采样（2880 点 = 2 天），按 5 分钟网格对齐后覆盖率不应超 100% 且超过 2000 点降采样应保留来源
+        var densePts = new ArrayList<com.glucose.analysis.algorithm.GlucoseStatistics.Point>();
+        for (int m = 0; m < 2880; m++) {
+            densePts.add(new com.glucose.analysis.algorithm.GlucoseStatistics.Point(
+                    start.atStartOfDay().plusMinutes(m), new BigDecimal("6.5"), null));
+        }
+        var cgmSummary = com.glucose.analysis.algorithm.GlucoseStatistics.summarize(
+                "CGM", "REAL", densePts, start, start.plusDays(2), new BigDecimal("3.9"), new BigDecimal("10.0"), List.of(), 1, 1);
+        assertTrue(cgmSummary.dataAdequacy() <= 1.0);
+        var daily = com.glucose.analysis.algorithm.GlucoseStatistics.daily(densePts, "CGM", start, start.plusDays(2));
+        assertTrue(daily.stream().allMatch(d -> d.coverage() <= 100.0));
+        var trend = com.glucose.analysis.algorithm.GlucoseStatistics.trend("CGM", "DEMO", densePts, 2000);
+        assertTrue(trend.displayPoints() <= 2000);
+        assertTrue(trend.points().stream().allMatch(p -> "CGM".equals(p.dataSource()) && "DEMO".equals(p.dataKind())));
+    }
+
+    @Test void togglePatientRefusesNonPatientRoleAndUsernameNormalizesCase() {
+        var users = mock(SysUserMapper.class);
+        var adminUser = new com.glucose.system.entity.SysUser();
+        adminUser.setId(1L); adminUser.setRole("ADMIN"); adminUser.setStatus(1); adminUser.setAuthVersion(0L);
+        when(users.selectById(1L)).thenReturn(adminUser);
+        var controller = new SystemAdminController(users, null, mock(AuditService.class), null, null);
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BusinessException.class,
+                () -> controller.togglePatient(1L, Map.of("status", 0))).getErrorCode());
+        verify(users, never()).updateById(any(com.glucose.system.entity.SysUser.class));
+        assertEquals("admin", com.glucose.security.AuthStateService.normalizeUsername("  AdMin "));
+    }
 }

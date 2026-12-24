@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { authApi } from '../api'
@@ -8,6 +8,7 @@ import { DataLine, User, Bell, ChatDotRound, Reading, UserFilled, SwitchButton, 
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const loggingOut = ref(false)
 
 const menus = computed(() => [
   { path: '/dashboard', title: '工作台', icon: Odometer, show: true },
@@ -25,13 +26,41 @@ const descriptions = {
   '/alerts': '异常事件区间、处理结果与随访备注',
   '/qa': '问答内容、引用依据与回答模式',
   '/kb': '问答资料、来源版本与检索索引',
-  '/doctors': '医生账号与使用状态'
+  '/doctors': '医生账号与使用状态',
+  '/access-denied': '当前账号角色无权访问此管理功能'
+}
+const pageSubtitle = computed(() => {
+  if (descriptions[route.path]) return descriptions[route.path]
+  if (route.name === 'not-found') return '请检查访问地址或返回工作台'
+  return ''
+})
+
+function onStorage(event) {
+  if (event.key !== null && !['accessToken', 'userId', 'username', 'realName', 'role'].includes(event.key)) return
+  auth.syncFromStorage()
+  if (!auth.token) {
+    router.replace({ path: '/login', query: { redirect: route.fullPath } })
+  } else if (route.meta?.adminOnly && !auth.isAdmin) {
+    router.replace({ name: 'access-denied' })
+  }
 }
 
+onMounted(() => {
+  if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
+})
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
+})
+
 async function handleLogout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
   try { await authApi.logout() } catch { /* 已失效也继续 */ }
-  auth.logout()
-  router.replace('/login')
+  finally {
+    auth.logout()
+    loggingOut.value = false
+    router.replace('/login')
+  }
 }
 </script>
 
@@ -55,19 +84,19 @@ async function handleLogout() {
       <div class="sidebar-footer">健康管理参考<br />不替代诊断与治疗</div>
     </aside>
     <div class="layout-main">
-    <header class="layout-header">
-      <span class="workspace-title">健康管理工作台</span>
-      <div class="layout-account">
-        <span class="workspace-scope">{{ auth.isDoctor ? '医生 · 绑定患者范围' : '管理员 · 全量范围' }}</span>
-        <span class="account-name">{{ auth.username }}</span>
-        <el-button text :icon="SwitchButton" @click="handleLogout">退出</el-button>
-      </div>
-    </header>
+      <header class="layout-header">
+        <span class="workspace-title">健康管理工作台</span>
+        <div class="layout-account">
+          <span class="workspace-scope">{{ auth.isDoctor ? '医生 · 绑定患者范围' : '管理员 · 全量范围' }}</span>
+          <span class="account-name" :title="auth.username">{{ auth.displayName || auth.username }}</span>
+          <el-button text :icon="SwitchButton" :loading="loggingOut" @click="handleLogout">退出</el-button>
+        </div>
+      </header>
       <main class="layout-content">
         <div class="page-heading">
           <div>
             <h1 class="page-title">{{ route.meta.title || '工作台' }}</h1>
-            <p class="page-subtitle">{{ descriptions[route.path] }}</p>
+            <p v-if="pageSubtitle" class="page-subtitle">{{ pageSubtitle }}</p>
           </div>
         </div>
         <router-view />

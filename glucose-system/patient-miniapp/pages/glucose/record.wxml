@@ -41,11 +41,17 @@
 
   <view wx:else class="success-sheet">
     <view class="success-line">记录已保存</view>
-    <view class="success-reading"><text class="number">{{successInfo.glucoseMmol}}</text><text class="unit">mmol/L</text></view>
+    <view class="success-reading"><text class="number {{alertBanner && alertBanner.severe ? 'reading-severe' : ''}}">{{successInfo.glucoseMmol}}</text><text class="unit">mmol/L</text></view>
     <view class="muted">{{successInfo.measureTypeLabel}} · {{successInfo.measuredAt}}</view>
     <view class="muted success-note">你可以在血糖记录中查看或修改本次测量。</view>
-    <view wx:if="{{successInfo.riskFlag !== 'NONE'}}" class="tag tag-warn success-alert">该读数触发了异常提醒，可在预警页查看</view>
-    <view class="muted success-note">提醒规则为本系统演示默认配置，不代表诊断标准。</view>
+
+    <view wx:if="{{alertBanner}}" class="safety-alert-card {{alertBanner.severe ? 'safety-alert-severe' : 'safety-alert-warn'}}">
+      <view class="safety-alert-title">{{alertBanner.title}}</view>
+      <view class="safety-alert-detail">{{alertBanner.detail}}</view>
+      <button class="btn-plain safety-alert-btn" bindtap="goAlerts">前往预警页查看详情</button>
+    </view>
+
+    <view class="muted success-note">提醒规则为本系统默认基础配置，不代表诊断标准。</view>
     <view class="success-actions">
       <button class="btn-primary" bindtap="goHome">返回首页</button>
       <button class="btn-plain" bindtap="continueRecord">继续记录</button>

@@ -1,9 +1,11 @@
 package com.glucose.patient.controller;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.glucose.analysis.service.AnalysisService;
 import com.glucose.common.api.ErrorCode;
 import com.glucose.common.api.Result;
 import com.glucose.common.exception.BusinessException;
+import com.glucose.config.JacksonConfig;
 import com.glucose.patient.entity.GlucoseTargetRule;
 import com.glucose.patient.entity.PatientProfile;
 import com.glucose.patient.mapper.GlucoseTargetRuleMapper;
@@ -22,15 +24,16 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import com.glucose.common.enums.MeasureType;
 import lombok.Data;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 
@@ -40,9 +43,10 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/app")
 @PreAuthorize("hasRole('PATIENT')")
-@RequiredArgsConstructor
 @Validated
 public class AppProfileController {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final SysUserMapper sysUserMapper;
     private final PatientProfileMapper profileMapper;
@@ -51,12 +55,36 @@ public class AppProfileController {
     private final AuthStateService authStateService;
     private final JwtService jwtService;
     private final com.glucose.patient.service.PatientCleanupService cleanupService;
+    private final AnalysisService analysisService;
+
+    @Autowired
+    public AppProfileController(SysUserMapper sysUserMapper, PatientProfileMapper profileMapper,
+                                GlucoseTargetRuleMapper targetRuleMapper, AuditService auditService,
+                                AuthStateService authStateService, JwtService jwtService,
+                                com.glucose.patient.service.PatientCleanupService cleanupService,
+                                AnalysisService analysisService) {
+        this.sysUserMapper = sysUserMapper;
+        this.profileMapper = profileMapper;
+        this.targetRuleMapper = targetRuleMapper;
+        this.auditService = auditService;
+        this.authStateService = authStateService;
+        this.jwtService = jwtService;
+        this.cleanupService = cleanupService;
+        this.analysisService = analysisService;
+    }
+
+    public AppProfileController(SysUserMapper sysUserMapper, PatientProfileMapper profileMapper,
+                                GlucoseTargetRuleMapper targetRuleMapper, AuditService auditService,
+                                AuthStateService authStateService, JwtService jwtService,
+                                com.glucose.patient.service.PatientCleanupService cleanupService) {
+        this(sysUserMapper, profileMapper, targetRuleMapper, auditService, authStateService, jwtService, cleanupService, null);
+    }
 
     public record ProfileVO(String userId, String username, String realName, String phone,
                             String gender, String birthDate, String diabetesType,
                             String cgmTargetLow, String cgmTargetHigh, Long targetRevision,
                             Long dataRevision, String dataMode, String privacyVersion,
-                            String privacyAcceptedAt) {
+                            String privacyAcceptedAt, String doctorId, String doctorName) {
     }
 
     @GetMapping("/profile")
@@ -64,6 +92,15 @@ public class AppProfileController {
         long userId = LoginContext.currentUserId();
         SysUser user = requireUser(userId);
         PatientProfile profile = requireProfile(userId);
+        String doctorId = profile.getDoctorId() == null ? "" : String.valueOf(profile.getDoctorId());
+        String doctorName = "";
+        if (profile.getDoctorId() != null) {
+            SysUser doctor = sysUserMapper.selectById(profile.getDoctorId());
+            if (doctor != null) {
+                doctorName = (doctor.getRealName() != null && !doctor.getRealName().isBlank())
+                        ? doctor.getRealName() : doctor.getUsername();
+            }
+        }
         return Result.ok(new ProfileVO(
                 String.valueOf(userId), user.getUsername(), nullToEmpty(user.getRealName()),
                 nullToEmpty(user.getPhone()),
@@ -73,7 +110,8 @@ public class AppProfileController {
                 String.valueOf(profile.getCgmTargetLow()), String.valueOf(profile.getCgmTargetHigh()),
                 profile.getTargetRevision(), profile.getDataRevision(), user.getDataMode(),
                 nullToEmpty(profile.getPrivacyVersion()),
-                profile.getPrivacyAcceptedAt() == null ? "" : profile.getPrivacyAcceptedAt().toString()));
+                profile.getPrivacyAcceptedAt() == null ? "" : profile.getPrivacyAcceptedAt().format(JacksonConfig.DATETIME),
+                doctorId, doctorName));
     }
 
     @Data
@@ -108,8 +146,8 @@ public class AppProfileController {
         }
         if (req.getBirthDate() != null) {
             try {
-                profile.setBirthDate(req.getBirthDate().isBlank() ? null : java.time.LocalDate.parse(req.getBirthDate()));
-                if (profile.getBirthDate() != null && profile.getBirthDate().isAfter(java.time.LocalDate.now())) throw new IllegalArgumentException();
+                profile.setBirthDate(req.getBirthDate().isBlank() ? null : LocalDate.parse(req.getBirthDate()));
+                if (profile.getBirthDate() != null && profile.getBirthDate().isAfter(LocalDate.now(ZONE))) throw new IllegalArgumentException();
             } catch (Exception e) {
                 throw new BusinessException(ErrorCode.PARAM_ERROR, "出生日期须为有效日期且不能晚于今天");
             }
@@ -178,9 +216,11 @@ public class AppProfileController {
         }
         if (req.getPrivacyVersion() != null && !req.getPrivacyVersion().isBlank()) {
             if (!"privacy-v1".equals(req.getPrivacyVersion())) throw new BusinessException(ErrorCode.PARAM_ERROR, "隐私说明版本无效，请更新客户端");
-            profile.setPrivacyVersion(req.getPrivacyVersion());
-            profile.setPrivacyAcceptedAt(LocalDateTime.now());
-            privacyChanged = true;
+            if (!"privacy-v1".equals(profile.getPrivacyVersion()) || profile.getPrivacyAcceptedAt() == null) {
+                profile.setPrivacyVersion(req.getPrivacyVersion());
+                profile.setPrivacyAcceptedAt(LocalDateTime.now(ZONE));
+                privacyChanged = true;
+            }
         }
         if (req.getRules() != null) {
             java.util.Set<Integer> seenTypes = new java.util.HashSet<>();
@@ -217,11 +257,19 @@ public class AppProfileController {
                 changed = true;
             }
         }
-        if (changed || privacyChanged) {
+        if (changed) {
             profile.setTargetRevision(profile.getTargetRevision() + 1);
             profileMapper.updateById(profile);
+            if (analysisService != null) {
+                analysisService.evictPatientCache(userId);
+            }
             auditService.record(loginUser.userId(), "target.update", "patient_profile",
                     String.valueOf(userId), "更新血糖目标", null);
+        } else if (privacyChanged) {
+            // 仅确认隐私说明时不自增 targetRevision、不击穿分析缓存、不记虚假目标修改审计
+            profileMapper.updateById(profile);
+            auditService.record(loginUser.userId(), "privacy.accept", "patient_profile",
+                    String.valueOf(userId), "确认隐私说明 " + profile.getPrivacyVersion(), null);
         }
         return getTargets();
     }

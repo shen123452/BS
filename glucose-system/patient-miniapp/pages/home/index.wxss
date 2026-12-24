@@ -100,6 +100,51 @@ page {
   color: #D97706;
 }
 
+.doctor-reply-banner {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  background: #ECFDF5;
+  border: 1rpx solid #A7F3D0;
+  border-radius: 20rpx;
+  padding: 16rpx 22rpx;
+  margin-bottom: 18rpx;
+}
+
+.reply-dot {
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 50%;
+  background: #DC2626;
+  flex-shrink: 0;
+}
+
+.reply-banner-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10rpx;
+  flex-wrap: wrap;
+}
+
+.reply-banner-title {
+  font-size: 25rpx;
+  font-weight: 700;
+  color: #065F46;
+}
+
+.reply-banner-time {
+  font-size: 22rpx;
+  color: #047857;
+}
+
+.reply-banner-cta {
+  font-size: 23rpx;
+  font-weight: 600;
+  color: #047857;
+}
+
 /* 核心血糖仪表卡片 */
 .reading-card {
   background: #FFFFFF;
@@ -154,6 +199,15 @@ page {
   letter-spacing: -0.03em;
 }
 
+.reading-number .reading-danger { color: #DC2626; }
+.reading-number .reading-warn { color: #D97706; }
+.reading-number .reading-normal { color: #0F172A; }
+
+.reading-risk-tag {
+  margin-left: 16rpx;
+  align-self: center;
+}
+
 .reading-number .number-empty {
   font-size: 70rpx;
   font-weight: 700;
@@ -193,6 +247,16 @@ page {
 
 .reading-footer {
   margin-top: 16rpx;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10rpx 14rpx;
+}
+
+.today-stats-text {
+  font-size: 23rpx;
+  color: #475569;
+  font-weight: 500;
 }
 
 .today-count-pill {
@@ -378,6 +442,13 @@ page {
 .tile-unit {
   font-size: 23rpx;
   color: #64748B;
+}
+
+.tile-sub {
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #475569;
+  font-weight: 500;
 }
 
 .section-footnote {

@@ -74,6 +74,14 @@ public class AnalysisController {
         return Result.ok(analysisService.agp(LoginContext.currentUserId(), query(startDate,endDate,dataSource,dataKind)));
     }
 
+    @GetMapping("/api/app/analysis/forecast")
+    @PreAuthorize("hasRole('PATIENT')")
+    public Result<com.glucose.analysis.algorithm.GlucoseForecast.Result> appForecast(
+            @RequestParam(required = false) String startDate, @RequestParam(required = false) String endDate,
+            @RequestParam(defaultValue = "CGM") String dataSource, @RequestParam(required = false) String dataKind) {
+        return Result.ok(analysisService.forecast(LoginContext.currentUserId(), query(startDate, endDate, dataSource, dataKind)));
+    }
+
     @GetMapping("/api/admin/analysis/patient/{patientId}/agp")
     @PreAuthorize("hasAnyRole('DOCTOR','ADMIN')")
     public Result<com.glucose.analysis.algorithm.AgpStatistics.Profile> adminAgp(
@@ -84,6 +92,20 @@ public class AnalysisController {
         accessService.requireReadable(user,patientId);
         if ("ADMIN".equals(user.role())) auditService.record(user.userId(),"admin.view.agp","patient",String.valueOf(patientId),"管理员查看日间血糖分布",null);
         return Result.ok(analysisService.agp(patientId,query(startDate,endDate,dataSource,dataKind)));
+    }
+
+    @GetMapping("/api/admin/analysis/patient/{patientId}/forecast")
+    @PreAuthorize("hasAnyRole('DOCTOR','ADMIN')")
+    public Result<com.glucose.analysis.algorithm.GlucoseForecast.Result> adminForecast(
+            @PathVariable long patientId, @RequestParam(required = false) String startDate,
+            @RequestParam(required = false) String endDate, @RequestParam(defaultValue = "CGM") String dataSource,
+            @RequestParam(required = false) String dataKind) {
+        var user = LoginContext.current();
+        accessService.requireReadable(user, patientId);
+        if ("ADMIN".equals(user.role())) {
+            auditService.record(user.userId(), "admin.view.forecast", "patient", String.valueOf(patientId), "管理员查看短期血糖时序预测", null);
+        }
+        return Result.ok(analysisService.forecast(patientId, query(startDate, endDate, dataSource, dataKind)));
     }
 
     @GetMapping("/api/admin/analysis/patient/{patientId}")
@@ -111,7 +133,12 @@ public class AnalysisController {
             @RequestParam(required = false) String endDate,
             @RequestParam(defaultValue = "CGM") String dataSource,
             @RequestParam(required = false) String dataKind) {
-        accessService.requireReadable(LoginContext.current(), patientId);
+        LoginUser user = LoginContext.current();
+        accessService.requireReadable(user, patientId);
+        if ("ADMIN".equals(user.role())) {
+            auditService.record(user.userId(), "admin.view.trend", "patient",
+                    String.valueOf(patientId), "管理员查看患者血糖趋势", null);
+        }
         return Result.ok(analysisService.trend(patientId, query(startDate, endDate, dataSource, dataKind)));
     }
 
@@ -125,6 +152,10 @@ public class AnalysisController {
             @RequestParam(required = false) String dataKind) {
         LoginUser user = LoginContext.current();
         accessService.requireReadable(user, patientId);
+        if ("ADMIN".equals(user.role())) {
+            auditService.record(user.userId(), "admin.view.daily", "patient",
+                    String.valueOf(patientId), "管理员查看患者每日统计", null);
+        }
         return Result.ok(analysisService.daily(patientId, query(startDate, endDate, dataSource, dataKind)));
     }
 }

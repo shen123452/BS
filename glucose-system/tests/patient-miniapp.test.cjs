@@ -421,6 +421,13 @@ test('两个独立问答入口共享完全一致的对话视图与来源面板',
     const history = fs.readFileSync(path.join(root, 'subpackages/qa/pages/chat.' + ext), 'utf8')
     assert.equal(main, history)
   }
+  const qaWxml = fs.readFileSync(path.join(root, 'pages/qa/index.wxml'), 'utf8')
+  assert.match(qaWxml, /<qa-panel\b/)
+  for (const ext of ['js', 'json', 'wxml', 'wxss']) {
+    assert.ok(fs.existsSync(path.join(root, 'components/qa-panel/index.' + ext)), `缺少公共组件 components/qa-panel/index.${ext}`)
+  }
+  assert.equal(fs.existsSync(path.join(root, 'templates/qa-conversation.wxml')), false)
+  assert.equal(fs.existsSync(path.join(root, 'subpackages/analysis/pages/trend.js')), false)
   const app = JSON.parse(fs.readFileSync(path.join(root, 'app.json'), 'utf8'))
   assert.deepEqual(app.tabBar.list.map(tab => tab.text), ['首页', '记录', '分析', '问答', '我的'])
 })
@@ -577,4 +584,255 @@ test('问答页流式接收 delta 和 replace 实时更新气泡并在完成后�
   assert.equal(chat.data.pendingRequest, null)
   assert.equal(chat.data.generating, false)
   assert.equal(chat.data.messages[0].hasSources, true)
+})
+
+function loadRequestModule(wxStub, extra = {}) {
+  const envMod = { exports: {} }
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'config/env.js'), 'utf8'), {
+    module: envMod, exports: envMod.exports, wx: wxStub, ...extra
+  })
+  const reqMod = { exports: {} }
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/request.js'), 'utf8'), {
+    module: reqMod, exports: reqMod.exports, wx: wxStub, ...extra,
+    require: spec => {
+      if (spec.endsWith('config/env')) return envMod.exports
+      throw new Error('Unexpected require: ' + spec)
+    }
+  })
+  return reqMod.exports
+}
+
+test('QA 失败后可通过 discardPending 解除死锁并恢复新对话与提问', async () => {
+  const err429 = Object.assign(new Error('问答次数已达每小时上限'), { statusCode: 429, canFallback: false })
+  let askCalls = 0
+  const chat = page('pages/qa/index.js', {
+    require: () => ({
+      askStream: async () => { throw err429 },
+      ask: async () => { askCalls++; return { status: 'COMPLETED' } }
+    })
+  })
+  chat.data.sessionId = 's-1'
+  chat.data.input = '第一次问题'
+  await chat.send()
+  assert.equal(askCalls, 0, '429 错误不应静默回退同步接口')
+  assert.ok(chat.data.pendingRequest)
+  chat.newConversation()
+  assert.equal(chat.data.sessionId, 's-1', '未放弃前不允许新建对话')
+  chat.discardPending()
+  assert.equal(chat.data.pendingRequest, null)
+  assert.equal(chat.data.errorMsg, '')
+  assert.equal(chat.data.messages.length, 0)
+  chat.newConversation()
+  assert.equal(chat.data.sessionId, '')
+})
+
+test('QA 流式首包前失败自动降级到同步接口 api.ask 并复用 requestId', async () => {
+  const fallbackPayloads = []
+  let loaded = 0
+  const chat = page('pages/qa/index.js', {
+    require: () => ({
+      createSession: async () => ({ sessionId: 's-fallback' }),
+      askStream: async () => { throw Object.assign(new Error('当前环境不支持流式传输'), { canFallback: true }) },
+      ask: async payload => { fallbackPayloads.push(payload); return { status: 'COMPLETED', messageId: 'm-1' } },
+      messages: async () => { loaded++; return [{ messageId: 'm-1', role: 'assistant', status: 'COMPLETED', answerMode: 'RAG', content: '同步回答', hasSources: true }] }
+    })
+  })
+  chat.data.input = '降级测试问题'
+  await chat.send()
+  assert.equal(fallbackPayloads.length, 1)
+  assert.equal(fallbackPayloads[0].sessionId, 's-fallback')
+  assert.ok(fallbackPayloads[0].requestId)
+  assert.equal(chat.data.pendingRequest, null)
+  assert.equal(loaded, 1)
+  assert.equal(chat.data.messages[0].content, '同步回答')
+})
+
+test('requestStream 支持 abort() 主动中止且 qaPage.stopGenerating 不残留死锁', async () => {
+  let taskAborted = false
+  const wxStub = {
+    getStorageSync: () => 'tok',
+    request: () => ({
+      onChunkReceived() {},
+      abort() { taskAborted = true }
+    })
+  }
+  const req = loadRequestModule(wxStub)
+  const stream = req.requestStream({ url: '/api/app/qa/ask/stream', data: {} })
+  assert.equal(typeof stream.abort, 'function')
+  stream.abort()
+  await assert.rejects(stream, err => err.aborted === true && err.canFallback === false)
+  assert.equal(taskAborted, true)
+
+  let streamHandle
+  const chat = page('pages/qa/index.js', {
+    require: () => ({
+      askStream: () => {
+        let rejectStream
+        streamHandle = new Promise((_, reject) => { rejectStream = reject })
+        streamHandle.abort = () => rejectStream(Object.assign(new Error('已停止生成'), { aborted: true, canFallback: false }))
+        return streamHandle
+      }
+    })
+  })
+  chat.data.sessionId = 's-stop'
+  chat.data.input = '请长篇说明'
+  const sending = chat.send()
+  await flush()
+  assert.equal(chat.data.canStop, true)
+  chat.stopGenerating()
+  await sending
+  assert.equal(chat.data.generating, false)
+  assert.equal(chat.data.canStop, false)
+  assert.equal(chat.data.pendingRequest, null)
+})
+
+test('uploadFile 遇到 401 清理会话并跳转登录页', async () => {
+  const removed = []
+  let relaunched = ''
+  const wxStub = {
+    getStorageSync: key => key === 'accessToken' ? 'expired-tok' : '',
+    removeStorageSync: key => removed.push(key),
+    reLaunch: ({ url, complete }) => { relaunched = url; if (complete) complete() },
+    uploadFile: ({ success }) => success({ statusCode: 401, data: '{"code":40101,"message":"未登录"}' })
+  }
+  const req = loadRequestModule(wxStub, { getCurrentPages: () => [{ route: 'subpackages/import/pages/preview' }] })
+  await assert.rejects(
+    req.uploadFile({ url: '/api/app/glucose/import/preview', filePath: '/tmp/a.csv' }),
+    err => err.statusCode === 401
+  )
+  assert.deepEqual(removed, ['accessToken', 'userId', 'dataMode', 'profileCompleted'])
+  assert.equal(relaunched, '/pages/login/index')
+})
+
+test('短期趋势预测展示含日期基线、历史/滞后与严重态，支持 NORMAL 与局部重试', async () => {
+  const calls = { summary: 0, daily: 0, trend: 0, agp: 0, forecast: 0 }
+  let failForecast = true
+  const analysis = page('pages/analysis/index.js', {
+    require: () => ({
+      summary: async () => { calls.summary++; return { metricStatus: 'QUALIFIED', pointCount: 20, reasonCodes: [], targetLow: 3.9, targetHigh: 10.0 } },
+      daily: async () => { calls.daily++; return [] },
+      trend: async () => { calls.trend++; return { dataSource: 'CGM', points: [] } },
+      agp: async () => { calls.agp++; return { slots: [], qualifiedSlotCount: 0 } },
+      forecast: async () => {
+        calls.forecast++
+        if (failForecast) throw new Error('预测服务繁忙')
+        if (calls.forecast === 2) {
+          return {
+            status: 'READY', baseTime: '2026-12-23 23:55:00', stale: true, isHistoricalWindow: true, severe: true,
+            latestGlucose: 4.1, pred30Min: 3.1, pred60Min: 2.8, trendDirection: 'FALLING', riskLevel: 'LOW_RISK',
+            mae: 0.15, rmse: 0.2, targetLow: 3.9, targetHigh: 10.0,
+            history: [{ time: '2026-12-23 23:50:00', value: 4.3 }, { time: '2026-12-23 23:55:00', value: 4.1 }],
+            predictions: [
+              { time: '2026-12-24 00:25:00', offsetMinutes: 30, predicted: 3.1, lower: 2.5, upper: 3.7 },
+              { time: '2026-12-24 00:55:00', offsetMinutes: 60, predicted: 2.8, lower: 2.0, upper: 3.6 }
+            ],
+            disclaimer: '仅作趋势参考'
+          }
+        }
+        return {
+          status: 'READY', baseTime: '2026-12-24 10:00:00', stale: false, isHistoricalWindow: false, severe: false,
+          latestGlucose: 6.5, pred30Min: 6.6, pred60Min: 6.7, trendDirection: 'STABLE', riskLevel: 'NORMAL',
+          predictions: [{ time: '2026-12-24 10:30:00', offsetMinutes: 30, predicted: 6.6, lower: 6.0, upper: 7.2 }]
+        }
+      }
+    })
+  })
+  analysis.data.dataSource = 'CGM'
+  await analysis.load()
+  await flush()
+  assert.equal(analysis.data.forecastError, '预测服务繁忙')
+  assert.equal(calls.summary, 1)
+
+  failForecast = false
+  await analysis.retryForecast()
+  assert.equal(calls.summary, 1, 'retryForecast 不应整页重拉 summary')
+  assert.equal(calls.agp, 1, 'retryForecast 不应重拉 agp')
+  assert.equal(calls.forecast, 2)
+  assert.equal(analysis.data.forecastBaseTime, '2026-12-23 23:55')
+  assert.equal(analysis.data.forecastWindowTag, '历史窗口末尾推算')
+  assert.deepEqual([...analysis.data.forecastRiskTag], ['tag-danger', '预测显著偏低'])
+  assert.equal(analysis.data.forecastRange30, '2.5–3.7')
+  assert.equal(analysis.data.forecastRange60, '2–3.6')
+
+  await analysis.retryForecast()
+  assert.equal(analysis.data.forecastWindowTag, '实时趋势推算')
+  assert.deepEqual([...analysis.data.forecastRiskTag], ['tag-success', '预测在目标内'])
+
+  const analysisWxml = fs.readFileSync(path.join(root, 'pages/analysis/index.wxml'), 'utf8')
+  assert.match(analysisWxml, /forecastBaseTime/)
+  assert.match(analysisWxml, /forecast-unit">mmol\/L/)
+  assert.match(analysisWxml, /bindtap="retryForecast"/)
+
+  const { forecastGeometry, drawForecast } = require('../patient-miniapp/utils/forecastCanvas')
+  const fg = forecastGeometry(analysis.data.forecast)
+  assert.ok(fg && fg.preds.length === 1)
+  const callsLog = []
+  const ctx = new Proxy({}, { get: (_, name) => (...args) => callsLog.push(name), set: () => true })
+  drawForecast(ctx, 320, 180, analysis.data.forecast)
+  assert.ok(callsLog.includes('stroke') && callsLog.includes('fill'))
+})
+
+test('Canvas 工具类不含 ES2022 .at()，CGM 绘目标带而 SMBG 不绘目标带', () => {
+  for (const rel of ['utils/trendCanvas.js', 'utils/agpCanvas.js', 'utils/forecastCanvas.js']) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8')
+    assert.equal(/\.at\s*\(/.test(src), false, `${rel} 不得使用 ES2022 Array.prototype.at()`)
+  }
+  const { trendGeometry } = require('../patient-miniapp/utils/trendCanvas')
+  const pts = [{ time: '2026-12-23 08:00:00', value: 5.5 }, { time: '2026-12-23 08:05:00', value: 6.2 }]
+  const cgm = trendGeometry({ dataSource: 'CGM', points: pts }, 3.9, 10.0)
+  const smbg = trendGeometry({ dataSource: 'SMBG', points: pts }, 3.9, 10.0)
+  assert.ok(cgm.band !== null && cgm.xLabels.length >= 2)
+  assert.equal(smbg.band, null)
+  assert.equal(smbg.lines.length, 0)
+})
+
+test('首页展示医生人工回复未读红点与个人中心展示主管医生，预警页支持分页与处理人姓名', async () => {
+  const store = new Map()
+  let redDotShown = 0, redDotHidden = 0
+  const home = page('pages/home/index.js', {
+    getApp: () => ({ globalData: {} }),
+    wx: {
+      getStorageSync: k => store.get(k) || '',
+      showTabBarRedDot: () => { redDotShown++ },
+      hideTabBarRedDot: () => { redDotHidden++ }
+    },
+    require: () => ({
+      medicationDay: async () => ({ records: [] }),
+      latest: async () => ({ SMBG: { todayCount: 0 }, CGM: { todayCount: 0 }, latestDoctorReplyAt: '2026-12-24 09:30:00' })
+    })
+  })
+  await home.load()
+  assert.equal(home.data.hasNewDoctorReply, true)
+  assert.equal(redDotShown, 1)
+  store.set('qaSeenDoctorReplyAt', '2026-12-24 09:30:00')
+  await home.load()
+  assert.equal(home.data.hasNewDoctorReply, false)
+  assert.equal(redDotHidden, 1)
+
+  const my = page('pages/my/index.js', {
+    require: () => ({
+      getProfile: async () => ({ userId: '10', username: 'p1', realName: '王五', doctorName: '李医生' }),
+      getTargets: async () => ({ cgmTargetLow: 3.9, cgmTargetHigh: 10.0, rules: [] })
+    }),
+    wx: { getStorageSync: () => '' }
+  })
+  await my.load()
+  assert.equal(my.data.doctorLabel, '李医生')
+  assert.equal(my.data.hasDoctor, true)
+
+  const alertPages = [
+    { total: 2, records: [{ id: '1', alertType: 'LOW', level: 3, handleStatus: 'HANDLED', handlerName: '李医生', handledAt: '2026-12-24 09:00:00', handleNote: '已电话随访', noticeVersion: 2, patientSeenNoticeVersion: 1 }] },
+    { total: 2, records: [{ id: '2', alertType: 'HIGH', level: 2, handleStatus: 'HANDLED', handlerName: '', handledAt: '2026-12-24 08:00:00', handleNote: '', noticeVersion: 1, patientSeenNoticeVersion: 1 }] }
+  ]
+  const alerts = page('subpackages/alert/pages/list.js', {
+    require: () => ({ alerts: async ({ pageNum }) => alertPages[pageNum - 1] })
+  })
+  await alerts.load()
+  assert.equal(alerts.data.list.length, 1)
+  assert.equal(alerts.data.hasMore, true)
+  assert.match(alerts.data.list[0].handledText, /^李医生已于.*已电话随访/)
+  await alerts.loadMore()
+  assert.equal(alerts.data.list.length, 2)
+  assert.equal(alerts.data.hasMore, false)
+  assert.match(alerts.data.list[1].handledText, /^医生已于/)
 })

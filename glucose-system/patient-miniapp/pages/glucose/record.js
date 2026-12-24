@@ -6,6 +6,39 @@ const TYPES = [
   { value: 4, label: '睡前' }, { value: 5, label: '随机' }, { value: 6, label: '凌晨' }
 ]
 
+function buildAlertBanner(record) {
+  const flag = record && record.riskFlag
+  if (!flag || flag === 'NONE') return null
+  const isSevere = flag.indexOf('SEVERE') >= 0
+  const isLow = flag.indexOf('LOW') === 0
+  if (isSevere && isLow) {
+    return {
+      severe: true,
+      title: '严重偏低提醒（< 3.0 mmol/L）',
+      detail: '读数明显偏低，如伴心慌、出汗、头晕等症状请立即求助并尽快就医，15 分钟后复测确认。'
+    }
+  }
+  if (isSevere) {
+    return {
+      severe: true,
+      title: '严重偏高提醒（> 16.7 mmol/L）',
+      detail: '读数明显偏高，请尽快联系专业医务人员评估，勿自行随意调整用药剂量。'
+    }
+  }
+  if (isLow) {
+    return {
+      severe: false,
+      title: '低读数提醒（< 3.9 mmol/L）',
+      detail: '该读数触发了低血糖提醒，请留意身体反应并适时复测。'
+    }
+  }
+  return {
+    severe: false,
+    title: '高读数提醒（> 13.9 mmol/L）',
+    detail: '该读数触发了高血糖提醒，可在预警页查看详情并结合饮食、用药记录复盘。'
+  }
+}
+
 Page({
   data: {
     types: TYPES,
@@ -17,7 +50,8 @@ Page({
     note: '',
     submitting: false,
     fieldError: '',
-    successInfo: null
+    successInfo: null,
+    alertBanner: null
   },
 
   onShow() { return ensureSession().catch(e => this.setData({ fieldError: e.message })) },
@@ -64,7 +98,7 @@ Page({
       measureType: d.measureType,
       note: d.note || undefined
     }).then(record => {
-      this.setData({ successInfo: record })
+      this.setData({ successInfo: record, alertBanner: buildAlertBanner(record) })
     }).catch(e => {
       this.setData({ fieldError: e.message })
     }).finally(() => {
@@ -73,9 +107,10 @@ Page({
   },
 
   continueRecord() {
-    this.setData({ successInfo: null, glucose: '', note: '', fieldError: '' })
+    this.setData({ successInfo: null, alertBanner: null, glucose: '', note: '', fieldError: '' })
   },
 
+  goAlerts() { wx.navigateTo({ url: '/subpackages/alert/pages/list' }) },
   viewToday() { wx.switchTab({ url: '/pages/glucose/list' }) },
   goHome() { wx.switchTab({ url: '/pages/home/index' }) }
 })

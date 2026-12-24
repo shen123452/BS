@@ -1,3 +1,9 @@
+<wxs module="fmt">
+module.exports.time = function(ts) {
+  if (!ts) return '';
+  return ('' + ts).replace('T', ' ').slice(0, 19);
+};
+</wxs>
 <view class="page">
   <view class="page-heading"><view><view class="page-title">历史对话</view><view class="page-subtitle">查看之前的问题、回答和资料出处</view></view></view>
   <button class="btn-primary" bindtap="createAndEnter">开始新的对话</button>
@@ -13,7 +19,7 @@
     <view wx:for="{{sessions}}" wx:key="sessionId" class="session-row" data-id="{{item.sessionId}}" bindtap="enter" hover-class="tap-active">
       <view class="session-main">
         <view class="session-title">{{item.title}}</view>
-        <view class="session-meta">更新于 {{item.updatedAt}}</view>
+        <view class="session-meta">更新于 {{fmt.time(item.updatedAt)}}</view>
       </view>
       <button class="text-button session-delete" disabled="{{deletingId}}" loading="{{deletingId === item.sessionId}}" data-id="{{item.sessionId}}" catchtap="removeSession">删除</button>
     </view>

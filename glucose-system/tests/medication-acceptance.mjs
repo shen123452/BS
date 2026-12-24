@@ -10,11 +10,11 @@ import assert from 'node:assert/strict'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const out = path.join(root, 'glucose-system/tests/.artifacts/medication-acceptance-2026-10-25')
 await fs.mkdir(out, { recursive: true })
-const backendJar = process.env.ACCEPTANCE_BACKEND_JAR || path.join(root,'glucose-system/backend/target/glucose-next.jar')
+const backendJar = process.env.BACKEND_JAR || process.env.ACCEPTANCE_BACKEND_JAR || path.join(root, 'glucose-system/backend/target/glucose-backend.jar')
 const suffix = randomUUID().replaceAll('-', '').slice(0, 16)
 const db = 'glucose_med_test_' + suffix, migratedDb = 'glucose_med_upgrade_' + suffix
-const mysql = process.env.MYSQL_CLIENT || 'C:/Program Files/MySQL/MySQL Server 5.7/bin/mysql.exe'
-const redisExe = process.env.REDIS_SERVER || 'D:/Redis-x64-5.0.14.1/redis-server.exe'
+const mysql = process.env.MYSQL_BIN || process.env.MYSQL_CLIENT || 'C:/Program Files/MySQL/MySQL Server 5.7/bin/mysql.exe'
+const redisExe = process.env.REDIS_BIN || process.env.REDIS_SERVER || 'D:/Redis-x64-5.0.14.1/redis-server.exe'
 const dev = await fs.readFile(path.join(root, 'glucose-system/backend/src/main/resources/application-dev.yml'), 'utf8')
 const dbPassword = process.env.LOCAL_TEST_DB_PASSWORD || /DB_PASSWORD:([^}]+)\}/.exec(dev)?.[1]
 assert.ok(dbPassword, '需要本机测试数据库凭据')
@@ -47,7 +47,7 @@ async function ok(method, url, token, body) {
 }
 async function adminLogin(username, password) {
   const cap = await ok('GET','/api/common/captcha')
-  const redisCli = path.join(path.dirname(redisExe), 'redis-cli.exe')
+  const redisCli = process.env.REDIS_CLI || path.join(path.dirname(redisExe), 'redis-cli.exe')
   const r = spawnSync(redisCli, ['-h','127.0.0.1','-p',String(redisPort),'GET','auth:cap:' + cap.captchaId], { encoding:'utf8', windowsHide:true })
   assert.equal(r.status, 0)
   return ok('POST','/api/admin/auth/login','',{ username, password, captchaId:cap.captchaId, captchaCode:r.stdout.trim() })

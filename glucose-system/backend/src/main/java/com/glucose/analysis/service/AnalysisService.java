@@ -1,24 +1,23 @@
 package com.glucose.analysis.service;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.glucose.analysis.algorithm.AgpStatistics;
+import com.glucose.analysis.algorithm.GlucoseForecast;
 import com.glucose.analysis.algorithm.GlucoseStatistics;
+import com.glucose.common.api.ErrorCode;
 import com.glucose.common.enums.Codes;
 import com.glucose.common.exception.BusinessException;
-import com.glucose.common.api.ErrorCode;
 import com.glucose.config.AppProperties;
-import com.glucose.glucose.entity.GlucoseRecord;
 import com.glucose.glucose.mapper.GlucoseRecordMapper;
-import com.glucose.patient.entity.GlucoseTargetRule;
-import com.glucose.patient.entity.PatientProfile;
 import com.glucose.patient.mapper.GlucoseTargetRuleMapper;
 import com.glucose.patient.mapper.PatientProfileMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -28,6 +27,9 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class AnalysisService {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final String REV_CACHE_PREFIX = "analysis:rev:";
 
     private final GlucoseRecordMapper recordMapper;
     private final PatientProfileMapper profileMapper;
@@ -42,29 +44,49 @@ public class AnalysisService {
     public record AnalysisQuery(LocalDate startDate, LocalDate endDate, String dataSource, String dataKind) {
     }
 
+    /** 数据或目标版本变更后主动清除患者分析版本缓存，确保新快照立即生效。 */
+    public void evictPatientCache(long patientId) {
+        if (redis == null) return;
+        try {
+            redis.delete(REV_CACHE_PREFIX + patientId);
+        } catch (Exception ignored) {
+        }
+    }
+
     public GlucoseStatistics.Summary summary(long patientId, AnalysisQuery q) {
         String dataSource = resolveSource(q.dataSource());
         String dataKind = resolveKind(patientId, q.dataKind());
         LocalDate[] window = window(q.startDate(), q.endDate());
-        String cacheKey = ("analysis:s:" + patientId + ":" + dataSource + ":" + dataKind + ":"
-                + window[0] + ":" + window[1] + ":v" + algorithmCacheVersion(patientId));
-        String cached = null;
-        try { cached = redis.opsForValue().get(cacheKey); } catch (Exception ignored) { }
-        if (cached != null) {
+
+        // 优先从 Redis 读取最新版本标识，避免缓存未命中时重复查询 patient_profile
+        String cachedRev = null;
+        try {
+            cachedRev = redis == null ? null : redis.opsForValue().get(REV_CACHE_PREFIX + patientId);
+        } catch (Exception ignored) {
+        }
+        if (cachedRev != null) {
+            String hitKey = summaryCacheKey(patientId, dataSource, dataKind, window[0], window[1], cachedRev);
             try {
-                return objectMapper.readValue(cached, GlucoseStatistics.Summary.class);
+                String cached = redis.opsForValue().get(hitKey);
+                if (cached != null) {
+                    return objectMapper.readValue(cached, GlucoseStatistics.Summary.class);
+                }
             } catch (Exception ignored) {
             }
         }
+
         AnalysisSnapshotReader.Snapshot snap = snapshotReader.read(patientId, dataSource, dataKind, window[0], window[1]);
-        cacheKey = "analysis:s:" + patientId + ":" + dataSource + ":" + dataKind + ":" + window[0] + ":" + window[1]
-                + ":v" + snap.dataRevision() + ":" + snap.targetRevision() + ":" + Codes.ALGORITHM_VERSION;
+        String rev = snap.dataRevision() + ":" + snap.targetRevision() + ":" + Codes.ALGORITHM_VERSION;
+        String cacheKey = summaryCacheKey(patientId, dataSource, dataKind, window[0], window[1], rev);
         GlucoseStatistics.Summary summary = GlucoseStatistics.summarize(dataSource, dataKind, snap.points(),
                 window[0], window[1], snap.cgmLow(), snap.cgmHigh(), snap.rules(),
                 snap.dataRevision(), snap.targetRevision());
         try {
-            redis.opsForValue().set(cacheKey, objectMapper.writeValueAsString(summary),
-                    Duration.ofSeconds(props.getAnalysis().getCacheTtlSeconds()));
+            if (redis != null) {
+                Duration ttl = Duration.ofSeconds(props.getAnalysis().getCacheTtlSeconds());
+                redis.opsForValue().set(cacheKey, objectMapper.writeValueAsString(summary), ttl);
+                redis.opsForValue().set(REV_CACHE_PREFIX + patientId, rev, ttl);
+            }
         } catch (Exception ignored) {
         }
         return summary;
@@ -86,21 +108,58 @@ public class AnalysisService {
         return GlucoseStatistics.daily(snap.points(), dataSource, window[0], window[1]);
     }
 
-    public com.glucose.analysis.algorithm.AgpStatistics.Profile agp(long patientId, AnalysisQuery q) {
+    public AgpStatistics.Profile agp(long patientId, AnalysisQuery q) {
         String source = resolveSource(q.dataSource());
         String kind = resolveKind(patientId, q.dataKind());
         LocalDate[] window = window(q.startDate(), q.endDate());
         var snap = snapshotReader.read(patientId, source, kind, window[0], window[1]);
         var summary = GlucoseStatistics.summarize(source, kind, snap.points(), window[0], window[1],
                 snap.cgmLow(), snap.cgmHigh(), snap.rules(), snap.dataRevision(), snap.targetRevision());
-        return com.glucose.analysis.algorithm.AgpStatistics.calculate(summary, snap.points());
+        return AgpStatistics.calculate(summary, snap.points());
+    }
+
+    public GlucoseForecast.Result forecast(long patientId, AnalysisQuery q) {
+        String source = resolveSource(q.dataSource());
+        String kind = resolveKind(patientId, q.dataKind());
+        LocalDate today = LocalDate.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(ZONE);
+
+        boolean isHistoricalWindow = q.endDate() != null && q.endDate().isBefore(today);
+        LocalDate startDate = q.startDate() != null ? q.startDate() : today.minusDays(14);
+        LocalDate endDate = isHistoricalWindow ? q.endDate() : today;
+        if (!startDate.isBefore(endDate)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "startDate 必须早于 endDate");
+        }
+        if (Duration.between(startDate.atStartOfDay(), endDate.atStartOfDay()).toDays() > 366) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "查询窗口最大 366 天");
+        }
+
+        // 实时查询包含今日最新 CGM 读数（至 now + 5min），且仅按索引倒序取尾部 64 条点，不扫全表
+        LocalDateTime toExclusive = isHistoricalWindow ? endDate.atStartOfDay() : now.plusMinutes(5);
+        LocalDateTime fromInclusive = startDate.atStartOfDay();
+        var snap = snapshotReader.readForecastTail(patientId, source, kind, fromInclusive, toExclusive, 64);
+        var metaSummary = new GlucoseStatistics.Summary(
+                source, kind, startDate, endDate, snap.points().size(),
+                null, null, null, null, null, null, null,
+                Codes.SOURCE_CGM.equals(source) ? snap.cgmLow() : null,
+                Codes.SOURCE_CGM.equals(source) ? snap.cgmHigh() : null,
+                null, null, null, null, null, null, null,
+                null, null, null, null, Codes.METRIC_DESCRIPTIVE_ONLY, List.of(),
+                snap.dataRevision(), snap.targetRevision(), Codes.ALGORITHM_VERSION);
+        return GlucoseForecast.calculate(metaSummary, snap.points(), isHistoricalWindow, now);
     }
 
     /* ================= helpers ================= */
 
+    private static String summaryCacheKey(long patientId, String dataSource, String dataKind,
+                                          LocalDate start, LocalDate end, String rev) {
+        return "analysis:s:" + patientId + ":" + dataSource + ":" + dataKind + ":"
+                + start + ":" + end + ":v" + rev;
+    }
+
     /** 汇总窗口 [start,end):end 不晚于今日;start 必须早于 end。 */
     private static LocalDate[] window(LocalDate start, LocalDate end) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(ZONE);
         if (start == null) {
             start = today.minusDays(14);
         }
@@ -148,14 +207,4 @@ public class AnalysisService {
         var user = sysUserMapper.selectById(patientId);
         return user != null && Codes.KIND_DEMO.equals(user.getDataMode());
     }
-
-    /** 缓存键版本:随数据版本与目标版本变化,使旧缓存立即失效。 */
-    private String algorithmCacheVersion(long patientId) {
-        PatientProfile profile = profileMapper.selectOne(Wrappers.<PatientProfile>lambdaQuery()
-                .eq(PatientProfile::getUserId, patientId));
-        long dataRev = profile == null ? 0 : profile.getDataRevision();
-        long targetRev = profile == null ? 1 : profile.getTargetRevision();
-        return dataRev + ":" + targetRev + ":" + Codes.ALGORITHM_VERSION;
-    }
-
 }

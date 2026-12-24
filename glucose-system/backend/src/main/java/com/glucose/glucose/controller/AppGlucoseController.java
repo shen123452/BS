@@ -1,16 +1,21 @@
 package com.glucose.glucose.controller;
 
+import com.glucose.alert.entity.AlertRecord;
 import com.glucose.alert.mapper.AlertRecordMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.glucose.common.api.PageResult;
 import com.glucose.common.api.Result;
 import com.glucose.common.enums.Codes;
+import com.glucose.config.JacksonConfig;
 import com.glucose.glucose.service.CgmImportService;
 import com.glucose.glucose.service.GlucoseService;
+import com.glucose.qa.entity.QaMessage;
+import com.glucose.qa.entity.QaSession;
+import com.glucose.qa.mapper.QaMessageMapper;
+import com.glucose.qa.mapper.QaSessionMapper;
 import com.glucose.security.LoginContext;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
-import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -36,6 +41,8 @@ public class AppGlucoseController {
     private final GlucoseService glucoseService;
     private final CgmImportService cgmImportService;
     private final AlertRecordMapper alertRecordMapper;
+    private final QaSessionMapper qaSessionMapper;
+    private final QaMessageMapper qaMessageMapper;
 
     public record AddReq(String measuredAt, java.math.BigDecimal glucoseMmol,
                          Integer measureType, @Size(max = 200) String note) {
@@ -77,11 +84,35 @@ public class AppGlucoseController {
 
     @GetMapping("/latest")
     public Result<Map<String, Object>> latest() {
+        long userId = LoginContext.currentUserId();
         Map<String, Object> overview = glucoseService.latestOverview(LoginContext.current());
-        Long unread = alertRecordMapper.selectCount(Wrappers.<com.glucose.alert.entity.AlertRecord>lambdaQuery()
-                .eq(com.glucose.alert.entity.AlertRecord::getPatientId, LoginContext.currentUserId())
+        Long unread = alertRecordMapper.selectCount(Wrappers.<AlertRecord>lambdaQuery()
+                .eq(AlertRecord::getPatientId, userId)
+                .ne(AlertRecord::getEventStatus, Codes.EVENT_INVALIDATED)
+                .eq(AlertRecord::getIsHistorical, 0)
                 .apply("notice_version > patient_seen_notice_version"));
         overview.put("unreadAlerts", unread == null ? 0 : unread);
+
+        String latestDoctorReplyAt = null;
+        List<Long> sessionIds = qaSessionMapper.selectList(Wrappers.<QaSession>lambdaQuery()
+                        .select(QaSession::getId)
+                        .eq(QaSession::getPatientId, userId))
+                .stream().map(QaSession::getId).toList();
+        if (!sessionIds.isEmpty()) {
+            QaMessage latestReply = qaMessageMapper.selectOne(Wrappers.<QaMessage>lambdaQuery()
+                    .select(QaMessage::getCreatedAt)
+                    .in(QaMessage::getSessionId, sessionIds)
+                    .eq(QaMessage::getRole, "assistant")
+                    .eq(QaMessage::getAnswerMode, "HUMAN")
+                    .eq(QaMessage::getStatus, "COMPLETED")
+                    .orderByDesc(QaMessage::getCreatedAt)
+                    .orderByDesc(QaMessage::getId)
+                    .last("LIMIT 1"));
+            if (latestReply != null && latestReply.getCreatedAt() != null) {
+                latestDoctorReplyAt = latestReply.getCreatedAt().format(JacksonConfig.DATETIME);
+            }
+        }
+        overview.put("latestDoctorReplyAt", latestDoctorReplyAt);
         return Result.ok(overview);
     }
 

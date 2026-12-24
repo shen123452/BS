@@ -1,24 +1,35 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { useRoute } from 'vue-router'
 import { alertsApi, patientsApi } from '../api'
-import { useAuthStore } from '../stores/auth'
 import AlertHandleDrawer from '../components/AlertHandleDrawer.vue'
+import { alertEventStatusText, formatDateTime } from '../utils/format'
 
-const auth = useAuthStore()
+const route = typeof useRoute === 'function' ? useRoute() : { query: {} }
 const loading = ref(false)
 const loadError = ref('')
 let loadVersion = 0
 const list = ref([])
 const total = ref(0)
 const patients = ref([])
+const patientMap = ref(new Map())
 const query = reactive({
-  pageNum: 1, pageSize: 20, patientId: '', alertType: '', level: '',
+  pageNum: 1, pageSize: 20,
+  patientId: route?.query?.patientId ? String(route.query.patientId) : '',
+  alertType: '', level: '',
   handleStatus: 'PENDING', isHistorical: ''
 })
-const dialog = reactive({ visible: false, alert: null, note: '', submitting: false })
+const dialog = reactive({ visible: false, alert: null })
 
 const levelText = { 2: '警告', 3: '严重' }
+const eventStatusLabel = status => typeof alertEventStatusText === 'function'
+  ? alertEventStatusText(status)
+  : ({ OPEN: '近期仍有异常', ENDED: '已平稳结束', END_UNKNOWN: '结束时间未知', INVALIDATED: '已失效（记录变更）' }[status] || '状态未知')
+const formatTime = val => typeof formatDateTime === 'function' ? formatDateTime(val) : (val || '—')
+
+function patientNameOf(id) {
+  return patientMap.value.get(String(id)) || String(id)
+}
 
 async function load() {
   const version = ++loadVersion
@@ -31,7 +42,9 @@ async function load() {
       alertType: query.alertType || undefined,
       level: query.level || undefined,
       handleStatus: query.handleStatus || undefined,
-      isHistorical: query.isHistorical || undefined
+      isHistorical: query.isHistorical === '' || query.isHistorical === null || query.isHistorical === undefined
+        ? undefined
+        : query.isHistorical
     })
     if (version !== loadVersion) return
     list.value = data.records || []
@@ -46,14 +59,16 @@ async function load() {
 async function loadPatients() {
   try {
     const data = await patientsApi.list({ pageNum: 1, pageSize: 100 })
-    patients.value = data.records || []
-  } catch { /* 医生无权时忽略 */ }
+    const records = data.records || []
+    patients.value = records
+    const map = new Map()
+    for (const p of records) map.set(String(p.userId), p.realName || p.username || String(p.userId))
+    patientMap.value = map
+  } catch { /* 医生无权或瞬时失败时忽略 */ }
 }
 
 function openHandle(row) {
-  const patient = patients.value.find(p => String(p.userId) === String(row.patientId))
-  dialog.alert = { ...row, patientName: patient?.realName || patient?.username || String(row.patientId) }
-  dialog.note = ''
+  dialog.alert = { ...row, patientName: patientNameOf(row.patientId) }
   dialog.visible = true
 }
 
@@ -94,24 +109,28 @@ onMounted(() => { load(); loadPatients() })
 
     <div v-if="loadError" class="state-error" role="alert"><span>{{ loadError }}</span><el-button @click="load">重新加载</el-button></div>
     <el-table :empty-text="loading ? '正在加载…' : (loadError ? '加载失败，请重试' : '暂无数据')" :data="list" v-loading="loading">
-      <el-table-column label="方向/级别" width="120">
+      <el-table-column label="方向/级别" width="132">
         <template #default="{ row }">
-          <span class="status-tag" :class="row.alertType === 'LOW' ? 'st-danger' : 'st-warning'">
-            {{ row.alertType === 'LOW' ? '低' : '高' }}·{{ levelText[row.level] }}
+          <span class="status-tag" :class="row.eventStatus === 'INVALIDATED' ? 'st-muted' : (row.level === 3 ? 'st-danger' : 'st-warning')">
+            {{ row.alertType === 'LOW' ? '低' : '高' }}·{{ row.eventStatus === 'INVALIDATED' ? '已失效' : (levelText[row.level] || '提醒') }}
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="患者" min-width="110">
+      <el-table-column label="患者" min-width="140">
         <template #default="{ row }">
-          <div>{{ patients.find(p => String(p.userId) === String(row.patientId))?.realName || patients.find(p => String(p.userId) === String(row.patientId))?.username || row.patientId }}</div>
-          <span class="status-tag" :class="row.dataKind === 'DEMO' ? 'st-demo' : 'st-muted'">{{ row.dataKind === 'DEMO' ? '演示数据' : row.dataKind === 'REAL' ? '真实数据' : '性质待确认' }}</span>
+          <div class="person-name">{{ patientNameOf(row.patientId) }}</div>
+          <span class="status-tag" style="margin-top: 4px" :class="row.dataKind === 'DEMO' ? 'st-demo' : 'st-muted'">
+            {{ row.dataKind === 'DEMO' ? '演示数据' : row.dataKind === 'REAL' ? '真实数据' : '性质待确认' }}
+          </span>
         </template>
       </el-table-column>
-      <el-table-column prop="dataSource" label="来源" width="80" />
+      <el-table-column prop="dataSource" label="来源" width="84">
+        <template #default="{ row }"><span class="source-badge">{{ row.dataSource }}</span></template>
+      </el-table-column>
       <el-table-column label="发生区间" min-width="240">
         <template #default="{ row }">
           {{ row.startAt }}<template v-if="row.endAt"> 至 {{ row.endAt }}</template>
-          <template v-else> 起 · {{ row.eventStatus === 'OPEN' ? '近期仍有异常读数' : '结束时间未知' }}</template>
+          <template v-else> 起 · {{ eventStatusLabel(row.eventStatus) }}</template>
         </template>
       </el-table-column>
       <el-table-column label="极值 mmol/L" width="110">
@@ -126,19 +145,23 @@ onMounted(() => { load(); loadPatients() })
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="处理" width="100">
+      <el-table-column label="处理" min-width="126">
         <template #default="{ row }">
-          <span class="status-tag" :class="row.handleStatus === 'PENDING' ? 'st-warning' : 'st-success'">
-            {{ row.handleStatus === 'PENDING' ? '待处理' : '已处理' }}
+          <span class="status-tag" :class="row.eventStatus === 'INVALIDATED' ? 'st-muted' : (row.handleStatus === 'PENDING' ? 'st-warning' : 'st-success')">
+            {{ row.eventStatus === 'INVALIDATED' ? '已失效' : (row.handleStatus === 'PENDING' ? '待处理' : '已处理') }}
           </span>
+          <div v-if="row.handleStatus === 'HANDLED' && (row.handlerName || row.handledAt)" class="handled-meta">
+            {{ row.handlerName || '医生' }}<template v-if="row.handledAt"> · {{ formatTime(row.handledAt).slice(5, 16) }}</template>
+          </div>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="110" fixed="right">
+      <el-table-column label="操作" width="136" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="row.handleStatus === 'PENDING'" link type="primary" @click="openHandle(row)">处理</el-button>
-          <el-tooltip v-else :content="`处理备注:${row.handleNote || '(无)'}`" placement="top">
-            <span class="muted">已处理</span>
-          </el-tooltip>
+          <div class="table-actions">
+            <el-button v-if="row.handleStatus === 'PENDING' && row.eventStatus !== 'INVALIDATED'" link type="primary" @click="openHandle(row)">处理</el-button>
+            <el-button v-else link type="primary" @click="openHandle(row)">查看</el-button>
+            <router-link class="row-link" :to="{ path: '/glucose', query: { patientId: row.patientId } }">分析</router-link>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -149,3 +172,9 @@ onMounted(() => { load(); loadPatients() })
     <AlertHandleDrawer v-model="dialog.visible" :alert="dialog.alert" @handled="load" @refresh="load" />
   </div>
 </template>
+
+<style scoped>
+.handled-meta { margin-top: 4px; font-size: 11.5px; color: var(--color-ink-faint); font-variant-numeric: tabular-nums; }
+.row-link { font-size: 13px; font-weight: 500; text-decoration: none; }
+.row-link:hover { text-decoration: underline; }
+</style>

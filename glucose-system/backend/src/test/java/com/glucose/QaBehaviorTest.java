@@ -93,12 +93,14 @@ class QaBehaviorTest {
     }
     @Test void naturalChineseQuestionsAndLatinAbbreviationsMatchPublishedKnowledge() {
         var docs = mock(KbDocumentMapper.class); var embedding = mock(EmbeddingService.class);
-        var d = new KbDocument(); d.setId(1L); d.setTitle("血糖与 CGM"); d.setContent("血糖是血液中的葡萄糖。CGM 表示连续葡萄糖监测。");
-        d.setSourceTitle("fixture"); d.setDocumentVersion(1);
+        var d = new KbDocument(); d.setId(1L); d.setTitle("血糖与 CGM"); d.setContent("血糖是血液中的葡萄糖。CGM 表示连续葡萄糖监测。糖尿病饮食注意事项包括控制碳水化合物摄入。");
+        d.setSourceTitle("fixture"); d.setDocumentVersion(1); d.setIndexStatus("READY");
         when(docs.selectList(any())).thenReturn(List.of(d));
         var search = new RetrievalService(docs, mock(KbChunkMapper.class), embedding, new AppProperties());
         assertEquals(1, search.retrieve("血糖是什么？").hits().size());
         assertEquals(1, search.retrieve("什么是cgm？").hits().size());
+        assertEquals(1, search.retrieve("血糖高吃什么好").hits().size());
+        assertEquals(1, search.retrieve("糖尿病饮食注意事项").hits().size());
         assertTrue(search.retrieve("股票价格").hits().isEmpty());
         assertEquals("S1", search.retrieve("血糖是什么").hits().get(0).citationId());
     }
@@ -170,5 +172,16 @@ class QaBehaviorTest {
         LlmService.parseStreamLine("data: [DONE]", full, deltas::add);
         assertEquals("你好世界", full.toString());
         assertEquals(List.of("你好", "世界"), deltas);
+    }
+
+    @Test void concurrentLeaseIsCheckedBeforeConsumingHourlyQuota() {
+        var auth = mock(AuthStateService.class);
+        when(auth.acquireQaLease(201L)).thenReturn(null);
+        var service = new QaService(mock(QaSessionMapper.class), mock(QaMessageMapper.class), retrieval, llm,
+                analysis, alerts, auth, new AppProperties(), new ObjectMapper(), requests);
+        var err = assertThrows(com.glucose.common.exception.BusinessException.class,
+                () -> ask(service, "血糖是什么"));
+        assertEquals(com.glucose.common.api.ErrorCode.RATE_LIMITED, err.getErrorCode());
+        verify(auth, never()).tryAcquireQaQuota(anyLong(), anyInt());
     }
 }

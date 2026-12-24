@@ -141,6 +141,7 @@ CREATE TABLE glucose_record (
   PRIMARY KEY (id),
   UNIQUE KEY uk_active_point (patient_id, data_source, data_kind, active_measured_at),
   KEY idx_patient_source_time (patient_id, data_source, data_kind, measured_at),
+  KEY idx_measured_at (measured_at),
   KEY idx_batch (batch_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC;
 
@@ -193,6 +194,7 @@ CREATE TABLE alert_record (
   PRIMARY KEY (id),
   UNIQUE KEY uk_active_event (active_key),
   KEY idx_patient_event (patient_id, data_source, data_kind, start_at),
+  KEY idx_event_status_time (event_status, last_abnormal_at),
   KEY idx_handle (handle_status, level, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC;
 
@@ -233,7 +235,8 @@ CREATE TABLE kb_chunk (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uk_doc_index_chunk (doc_id, index_version, chunk_no),
-  KEY idx_index_model (index_version, embedding_model)
+  KEY idx_index_model (index_version, embedding_model),
+  KEY idx_doc_index_model (doc_id, index_version, embedding_model)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC;
 
 -- 10. 问答会话
@@ -269,7 +272,8 @@ CREATE TABLE qa_message (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uk_session_request_role (session_id, request_id, role),
-  KEY idx_session_message (session_id, created_at, id)
+  KEY idx_session_message (session_id, created_at, id),
+  KEY idx_role_status_updated (role, status, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC;
 
 -- 12. 操作审计
@@ -392,7 +396,7 @@ COMMIT;
 -- 不创建 kb_chunk 占位向量；Embedding API 的模型/实际维度由入库流程确定。
 -- bge-small-zh-v1.5 通常为 512 维，其他模型按实际响应校验 dim 与 BLOB 长度。
 
--- 版本/配置检查与初始化结果（只读）：14 表、2 条基础规则、4 条停用示例。
+-- 版本/配置检查与初始化结果（只读）：15 表、2 条基础规则、4 条停用示例。
 -- MySQL 8 已移除 innodb_large_prefix；SHOW VARIABLES 在变量不存在时返回空集，兼容 5.7/8。
 SELECT VERSION() AS mysql_version, @@innodb_default_row_format AS default_row_format,
        @@sql_mode AS session_sql_mode;

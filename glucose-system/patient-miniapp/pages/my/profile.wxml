@@ -9,7 +9,7 @@
     <view class="identity-card">
       <view class="identity-avatar">
         <text wx:if="{{avatarInitial}}" class="avatar-initial">{{avatarInitial}}</text>
-        <image wx:else class="avatar-icon" src="/assets/icons/avatar-user.svg" mode="aspectFit" aria-hidden="true" />
+        <image wx:else class="avatar-icon" src="/assets/icons/avatar-user.png" mode="aspectFit" aria-hidden="true" />
       </view>
       <view class="identity-info">
         <view class="identity-name">{{profileForm.realName || profile.username || '微信用户'}}</view>
@@ -33,7 +33,7 @@
         <picker range="{{genders}}" value="{{profileForm.gender}}" bindchange="onGender">
           <view class="form-input picker-field">
             <text class="{{profileForm.gender === 0 ? 'placeholder-text' : ''}}">{{genders[profileForm.gender]}}</text>
-            <image class="picker-arrow" src="/assets/icons/chevron-right.svg" mode="aspectFit" aria-hidden="true" />
+            <image class="picker-arrow" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
           </view>
         </picker>
       </view>
@@ -46,7 +46,7 @@
         <picker mode="date" value="{{profileForm.birthDate}}" data-field="birthDate" bindchange="onProfileInput">
           <view class="form-input picker-field">
             <text class="{{!profileForm.birthDate ? 'placeholder-text' : ''}}">{{profileForm.birthDate || '选择出生日期'}}</text>
-            <image class="picker-arrow" src="/assets/icons/chevron-right.svg" mode="aspectFit" aria-hidden="true" />
+            <image class="picker-arrow" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
           </view>
         </picker>
       </view>

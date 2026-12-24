@@ -21,6 +21,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.HexFormat;
 
 /** Explicit opt-in; creates one DEMO account once and never changes an existing account. */
@@ -53,7 +54,7 @@ public class DemoInitializer implements ApplicationRunner {
         profile.setCgmTargetHigh(new BigDecimal("10.0")); profile.setDataRevision(0L); profile.setTargetRevision(1L); profiles.insert(profile);
         profiles.requireLock(user.getId());
         var rules = alerts.loadGlobalRules();
-        LocalDate start = LocalDate.now().minusDays(14);
+        LocalDate start = LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(14);
         int count = 0;
         for (int day = 0; day < 14; day++) {
             for (int sample = 0; sample < 288; sample++) {
